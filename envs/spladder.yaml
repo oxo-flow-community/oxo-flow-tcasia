@@ -11,5 +11,6 @@ dependencies:
     # spladder=3.1.1 no longer exists on bioconda (upstream TCASIA pins it
     # as a conda dependency; the package was removed from the channel),
     # and PyPI's 'spladder' is an unrelated 1.2.0 project — install from
-    # the official source tag instead.
-    - git+https://github.com/ratschlab/spladder@v3.1.1
+    # the official source; pin the v3.1.1 tag to its commit SHA (65ceec8)
+    # so a moved tag cannot change the environment.
+    - git+https://github.com/ratschlab/spladder@65ceec839b9ff0cf96703c1605ee43667662f410
