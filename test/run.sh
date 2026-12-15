@@ -91,6 +91,28 @@ meta_rules=$(sed -n 's/.*"rule_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/
 [ "$meta_rules" = "17" ] || fail "metadata.json rule_count is '$meta_rules' (expected 17)"
 [ "$module_rules" = "$meta_rules" ] || fail "module rule count $module_rules != metadata.json rule_count $meta_rules"
 
+# Rerun idempotency guards: stale per-sample temp/output state is cleared
+# before the tools that reuse or refuse existing state, with fail-closed
+# && chains (a failed cleanup/mkdir stops the rule instead of reusing stale
+# dirs). All rm targets are sample-scoped under as_out_dir.
+grep -qF 'rm -rf {config.as_out_dir}/work/rmats/{sample}.tmp {output[0]} && ' modules/as_calling.oxoflow || fail "rmats_run must clear its sample tmp and od dirs before running (fail-closed && chain)"
+grep -qF -- '--tmp {config.as_out_dir}/work/rmats/{sample}.tmp' modules/as_calling.oxoflow || fail "rmats_run --tmp must use the cleaned per-sample tmp dir"
+grep -qF -- '--od {output[0]}' modules/as_calling.oxoflow || fail "rmats_run --od must use the declared output dir"
+[ "$(grep -cF 'rm -rf {output[0]} && ' modules/as_calling.oxoflow)" -ge 2 ] || fail "spladder_run and voila_modulize must clear their dedicated output dirs with fail-closed && chains"
+grep -qF 'rm -f {output[0]} {output[1]} && ' modules/as_calling.oxoflow || fail "majiq_psi must clear its stale PSI outputs before running (fail-closed && chain)"
+if grep -RnE 'rm -(rf|f).*\|\|[[:space:]]*true' modules/*.oxoflow >/dev/null; then
+  fail "cleanup must not mask failures with || true"
+fi
+if grep -RnE 'rm -rf[[:space:]]+([/~]|\.\.)' modules/*.oxoflow >/dev/null; then
+  fail "unsafe rm -rf target (root/home/parent) in rule shell"
+fi
+if grep -RnE 'rm -(rf|f).*\$\(|rm -(rf|f).*`' modules/*.oxoflow >/dev/null; then
+  fail "rm operands must not use command substitution"
+fi
+if grep -RnE 'rm[[:space:]]+-[a-zA-Z]*[rf]' modules/*.oxoflow | grep -v '&& ' >/dev/null; then
+  fail "every rm cleanup must be &&-chained (fail closed if cleanup fails)"
+fi
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 
@@ -119,6 +141,13 @@ grep -qE "would (execute|run)" "$TMP/dry-fixture.txt" || { cat "$TMP/dry-fixture
 grep -qF -- "--readLength $fixture_len" "$TMP/dry-fixture.txt" || fail "fixture dry-run did not use --readLength $fixture_len"
 grep -qE "readlen=%s.*' $fixture_len " "$TMP/dry-fixture.txt" || fail "fixture dry-run did not expand MAJIQ readlen=$fixture_len"
 if grep -q '{config\.' "$TMP/dry-fixture.txt"; then fail "unexpanded {config.*} placeholder in fixture dry-run output"; fi
+
+echo "==> dry-run rerun cleanup rendering (fail-closed, sample-scoped)"
+grep -qF 'rm -rf results/as_calling/work/rmats/sample_01.tmp results/as_calling/sample_01/rmats && mkdir -p results/as_calling/work/rmats/sample_01.tmp results/as_calling/sample_01' "$TMP/dry-fixture.txt" || fail "fixture dry-run missing rMATS stale tmp/output cleanup before mkdir"
+awk '/rm -rf results\/as_calling\/work\/rmats\/sample_01\.tmp/ { found=1; if ($0 !~ /&& rmats\.py .*--readLength 75 /) bad=1 } END { exit !(found && !bad) }' "$TMP/dry-fixture.txt" || fail "rMATS cleanup must be &&-chained into the read_len=75 rmats.py run"
+grep -qF 'rm -rf results/as_calling/sample_01/spladder && mkdir -p results/as_calling/sample_01/spladder' "$TMP/dry-fixture.txt" || fail "fixture dry-run missing SplAdder output dir cleanup before mkdir/build"
+grep -qF 'rm -rf results/as_calling/sample_01/majiq/modulized && voila' "$TMP/dry-fixture.txt" || fail "fixture dry-run missing Voila modulize output dir cleanup before run"
+grep -qF 'rm -f results/as_calling/sample_01/majiq/sample_01.psi.tsv results/as_calling/sample_01/majiq/sample_01.psi.voila && majiq' "$TMP/dry-fixture.txt" || fail "fixture dry-run missing MAJIQ PSI stale-output cleanup before run"
 
 echo "==> dry-run with opt-in featureCounts strand"
 "$OXO" dry-run main.oxoflow --samples first:1 --arg read_len="$fixture_len" --arg featurecounts_strand=2 > "$TMP/dry-strand.txt" 2>&1

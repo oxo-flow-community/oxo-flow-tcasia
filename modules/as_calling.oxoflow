@@ -100,8 +100,14 @@ input = ["{config.as_out_dir}/work/rmats/{sample}.txt"]
 output = ["{config.as_out_dir}/{sample}/rmats"]
 log = "{config.as_out_dir}/logs/rmats/{sample}.log"
 shell = """
-mkdir -p {config.as_out_dir}/work/rmats/{sample}.tmp "$(dirname {config.as_out_dir}/logs/rmats/{sample}.log)"
-rmats.py \
+# --rerun idempotency: rMATS appends timestamped prep .rmats artifacts under
+# --tmp and its post step reads every .rmats file there; stale prep files from
+# an older readLength abort the post step. Clear this sample's tmp and output
+# dirs first (both sample-scoped under as_out_dir) and fail closed if cleanup
+# or mkdir fails, then run prep+post against the same fresh tmp dir.
+rm -rf {config.as_out_dir}/work/rmats/{sample}.tmp {output[0]} && \
+    mkdir -p {config.as_out_dir}/work/rmats/{sample}.tmp {config.as_out_dir}/{sample} "$(dirname {config.as_out_dir}/logs/rmats/{sample}.log)" && \
+    rmats.py \
     --b1 {input[0]} \
     --gtf {config.ref} \
     --readLength {config.read_len} \
@@ -177,7 +183,11 @@ output = [
 ]
 log = "{config.as_out_dir}/logs/majiq/{sample}.psi.log"
 shell = """
-majiq --license {config.majiq_license} psi {input[0]} \
+# --rerun idempotency: MAJIQ psi returns early without writing when no LSV
+# passes the filters, which would leave stale outputs from an earlier run.
+# Clear this rule's declared outputs before the run (fail closed on cleanup).
+rm -f {output[0]} {output[1]} && \
+    majiq --license {config.majiq_license} psi {input[0]} \
     -n {sample} -j {threads} -o {config.as_out_dir}/{sample}/majiq > {config.as_out_dir}/logs/majiq/{sample}.psi.log 2>&1
 """
 
@@ -198,7 +208,11 @@ input = [
 output = ["{config.as_out_dir}/{sample}/majiq/modulized"]
 log = "{config.as_out_dir}/logs/majiq/{sample}.modulize.log"
 shell = """
-voila --license {config.majiq_license} modulize -d {output[0]} \
+# --rerun idempotency: Voila modulize exits 1 when the output directory
+# already contains TSVs; clear this sample's dedicated modulized dir first
+# and fail closed if cleanup fails.
+rm -rf {output[0]} && \
+    voila --license {config.majiq_license} modulize -d {output[0]} \
     {input[0]} {input[1]} -j {threads} > {config.as_out_dir}/logs/majiq/{sample}.modulize.log 2>&1
 """
 
@@ -238,8 +252,12 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.as_out_dir}/{sample}/spladder"]
 log = "{config.as_out_dir}/logs/spladder/{sample}.log"
 shell = """
-mkdir -p {output[0]} "$(dirname {config.as_out_dir}/logs/spladder/{sample}.log)"
-spladder build \
+# --rerun idempotency: SplAdder skips counting/merging when its pickles or
+# hdf5 caches already exist under --outdir, so an old run would be silently
+# reused. Clear this sample's dedicated outdir first (fail closed on cleanup).
+rm -rf {output[0]} && \
+    mkdir -p {output[0]} "$(dirname {config.as_out_dir}/logs/spladder/{sample}.log)" && \
+    spladder build \
     --bams {input[0]} \
     --annotation {config.ref} \
     --outdir {output[0]} \

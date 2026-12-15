@@ -191,6 +191,14 @@ Deviations from upstream defaults, all recorded here:
   and `65ceec839b9ff0cf96703c1605ee43667662f410`) rather than the mutable
   tag. The installed content is the same; the content-hash env name changes
   because the spec text changed, so the two envs rebuild once.
+- **`--rerun` idempotency**: `rmats_run` clears its per-sample
+  `work/rmats/{sample}.tmp` and `{sample}/rmats` output dir before running
+  (rMATS reads every prep `.rmats` file under `--tmp`, so stale prep from an
+  older `read_len` aborts the post step). `spladder_run` and
+  `voila_modulize` clear their dedicated per-sample output dirs (SplAdder
+  silently reuses existing pickles; Voila exits 1 if the dir already
+  contains TSVs), and `majiq_psi` clears its stale PSI outputs. Cleanup is
+  `&&`-chained and sample-scoped, so a failed cleanup stops the rule.
 - **SUPPA2 field formatting regex**: `format_suppa_fields` is the same
   transformation as the upstream one-liner, written as an anchored regex
   (`s/^\|.*?\|\t//` instead of upstream's capture-and-delete `s/$1//g`);
