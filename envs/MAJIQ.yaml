@@ -15,5 +15,6 @@ dependencies:
   - pip:
       # majiq is not on PyPI — upstream's own `majiq==2.5` line cannot
       # install. OncoHarmony-Network's majiq_academic fork (same org as
-      # TCASIA) carries the academic build at the v2.5 tag.
-      - git+https://github.com/OncoHarmony-Network/majiq_academic@v2.5
+      # TCASIA) carries the academic build; pin the v2.5 tag to its commit
+      # SHA (7612a7f) so a moved tag cannot change the environment.
+      - git+https://github.com/OncoHarmony-Network/majiq_academic@7612a7f481c648baba7468db6c275a49826319e5

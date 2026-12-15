@@ -22,6 +22,10 @@
 #     the alignment -> AS-calling chain is structural
 #   - strandness-derived values (salmon library type, MAJIQ strandness)
 #     are explicit config keys — upstream computes them in tcasia_config.py
+#   - featureCounts gets an explicit -s from featurecounts_strand (default
+#     0 = upstream's unstranded default; set 2/1 for stranded libraries)
+#   - read_len defaults to upstream 150 (PE150 real data); the shipped
+#     fixture FASTQs are 75 bp — pass --arg read_len=75 for fixture runs
 #   - the MAJIQ chain is gated on run_majiq (upstream fails without the
 #     academic license file; commands unchanged when enabled)
 
@@ -38,11 +42,22 @@ strandness = "fr-firststrand"   # fr-firststrand | fr-secondstrand | fr-unstrand
 # --- 01_alignment (upstream config.yml) ---
 align_out_dir = "results/alignment"                # upstream: output_dir
 aligned_dir = "results/alignment/aligned"          # upstream: 01 output_dir/aligned == 02 bam_dir
-# star_index_dir is auto-built below from test/fixtures/reference (tiny
-# synthetic genome) — point it at a real GRCh38 STAR index for real runs.
+# Reference paths. The shipped defaults are the tiny synthetic fixture kit
+# (test/fixtures/reference/) so a fresh clone validates and runs end to end.
+# For real data (GRCh38 + GENCODE v34) point EVERY reference key below at
+# your own files/indexes: the [[references]] builders derive their
+# source/output/build paths from these keys, so do not edit them separately.
+# Pre-built indexes/events are reused when present; add --skip-ref-build to
+# skip reference checks entirely.
 star_index_dir = "test/fixtures/reference/STAR_index"
+genome_fasta = "test/fixtures/reference/genome.fa"   # STAR genomeGenerate source
 ref = "test/fixtures/reference/genes.gtf"      # featureCounts / rMATS / SplAdder annotation (tiny synthetic; GRCh38 GTF for real runs)
 reads_dir = "test/fixtures/raw"   # point at your own fastq directory for real runs
+
+# featureCounts -s value: 0 unstranded (upstream's default behavior),
+# 1 forward/fr-secondstrand, 2 reverse/fr-firststrand (dUTP). Default 0 keeps
+# upstream-faithful counts; opt in to strand-specific counting with 1 or 2.
+featurecounts_strand = 0
 
 # fastp (upstream fastp.*)
 fastp_min_length = 36
@@ -64,10 +79,17 @@ gff = "test/fixtures/reference/genes.gff3"    # upstream: GFF (tiny synthetic)
 # README fidelity table).
 majiq_license = "test/fixtures/reference/majiq_license.lic"
 run_majiq = false
-# suppa2_events is auto-built below from the shipped GTF (SUPPA2 generateEvents)
+# suppa2_events is auto-built from the shipped GTF with prefix
+# suppa2_events_prefix (SUPPA2 generateEvents writes {prefix}_<TYPE>_strict.ioe
+# files; the build concatenates them into suppa2_events). Set both together.
 suppa2_events = "test/fixtures/reference/events.ioe"
-# salmon_index is auto-built below from the shipped transcripts.fa
+suppa2_events_prefix = "test/fixtures/reference/events"
+# salmon_index is auto-built below from transcripts_fasta
+transcripts_fasta = "test/fixtures/reference/transcripts.fa"
 salmon_index = "test/fixtures/reference/salmon_index"
+# rMATS --readLength and MAJIQ readlen. Upstream default 150 (PE150 real
+# data); the shipped fixture FASTQs are 75 bp, so fixture runs must pass
+# --arg read_len=75 (see test/fixtures/fixture.args).
 read_len = 150
 
 # Derived from `strandness` by upstream tcasia_config.py; kept explicit here:
@@ -87,16 +109,16 @@ spladder_event_types = "exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_e
 # Upstream samples.tsv declares sample_01; the port ships two synthetic samples
 # (test/fixtures/raw/sample_0{1,2}_{1,2}.fastq.gz) so a fresh clone runs end-to-end.
 
-# === Auto-built references (tiny synthetic kit; swap paths for real data) ===
+# === Auto-built references (paths derive from the [config] keys above) ===
 [[references]]
 name = "star_index_dir"
-source = "test/fixtures/reference/genome.fa"
+source = "{config.genome_fasta}"
 # Sentinel-file output: a half-built index directory must not satisfy
 # freshness (live: an interrupted genomeGenerate left STAR_index/
 # without genomeParameters.txt and the dir-exists check skipped the
 # rebuild, then STAR alignment died with exit 105).
-output = "test/fixtures/reference/STAR_index/genomeParameters.txt"
-build = "mkdir -p test/fixtures/reference/STAR_index && STAR --runMode genomeGenerate --genomeDir test/fixtures/reference/STAR_index --genomeFastaFiles {source} --sjdbGTFfile test/fixtures/reference/genes.gtf --runThreadN 8"
+output = "{config.star_index_dir}/genomeParameters.txt"
+build = "mkdir -p {config.star_index_dir} && STAR --runMode genomeGenerate --genomeDir {config.star_index_dir} --genomeFastaFiles {source} --sjdbGTFfile {config.ref} --runThreadN 8"
 threads = 8
 memory = "16G"
 
@@ -105,18 +127,18 @@ conda = "envs/ega.yaml"
 
 [[references]]
 name = "salmon_index"
-source = "test/fixtures/reference/transcripts.fa"
+source = "{config.transcripts_fasta}"
 # Sentinel-file output (same half-built-index reasoning as star_index_dir).
-output = "test/fixtures/reference/salmon_index/complete_ref_lens.bin"
-build = "salmon index -t {source} -i test/fixtures/reference/salmon_index"
+output = "{config.salmon_index}/complete_ref_lens.bin"
+build = "salmon index -t {source} -i {config.salmon_index}"
 
 [references.environment]
 conda = "envs/SUPPA2.yaml"
 
 [[references]]
 name = "suppa2_events"
-source = "test/fixtures/reference/genes.gtf"
-output = "test/fixtures/reference/events.ioe"
+source = "{config.ref}"
+output = "{config.suppa2_events}"
 # SUPPA writes ONE file per event type (events_SE_strict.ioe, ...),
 # not a combined events.ioe — and event types with zero events in
 # the input GTF are skipped entirely (live: the tiny fixture has no
@@ -124,7 +146,7 @@ output = "test/fixtures/reference/events.ioe"
 # the five types exist, keeping only the first file's header (SUPPA's
 # IoeReader skips line 1 and would otherwise parse embedded headers as
 # events, logging a skip error per header).
-build = "suppa.py generateEvents -i {source} -o test/fixtures/reference/events -f ioe -e SE SS MX RI FL && awk \"FNR==1 && NR!=1 {next} 1\" test/fixtures/reference/events_*_strict.ioe > test/fixtures/reference/events.ioe"
+build = "suppa.py generateEvents -i {source} -o {config.suppa2_events_prefix} -f ioe -e SE SS MX RI FL && awk \"FNR==1 && NR!=1 {next} 1\" {config.suppa2_events_prefix}_*_strict.ioe > {config.suppa2_events}"
 
 [references.environment]
 conda = "envs/SUPPA2.yaml"

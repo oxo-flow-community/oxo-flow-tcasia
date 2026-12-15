@@ -120,9 +120,13 @@ description = "Count reads per gene with featureCounts"
 input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.aligned_dir}/{sample}/{sample}_featureCounts.txt"]
 log = "{config.align_out_dir}/logs/featurecounts/{sample}.log"
+# featurecounts_strand mirrors featureCounts -s: 0 unstranded (default,
+# matching upstream's flag-less invocation), 1 forward/fr-secondstrand,
+# 2 reverse/fr-firststrand. It is explicit so the choice is visible in the
+# plan and the scientific preflight sees the strand flag.
 shell = """
 mkdir -p "$(dirname {config.align_out_dir}/logs/featurecounts/{sample}.log)"
-featureCounts -T {threads} -p -t exon -g gene_id \
+featureCounts -T {threads} -p -t exon -g gene_id -s {config.featurecounts_strand} \
     -a {config.ref} -o {output[0]} {input[0]} \
     > {config.align_out_dir}/logs/featurecounts/{sample}.log 2>&1
 """
