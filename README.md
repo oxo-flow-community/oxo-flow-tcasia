@@ -75,12 +75,13 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
 - **Tools**: conda envs with pinned versions (fastp 0.23.4, STAR 2.7.7a,
   samtools 1.13/1.15, subread 2.0.1, salmon 1.10.3, suppa 2.3, perl 5.32.1,
   rMATS 4.3.0, MAJIQ 2.5, SplAdder 3.1.1; conda-forge + bioconda) — the 8
-  upstream `envs/*.yaml` files, with `envs/SUPPA2.yaml` additionally pinning
-  `perl=5.32.1` (used by `format_suppa_fields`) and exact `python=3.8.20`;
-  `MAJIQ.yaml`'s pip line installs OncoHarmony-Network's `majiq_academic`
-  fork (upstream tag `v2.5`, not on PyPI; pinned to commit `7612a7f`) and
-  `envs/spladder.yaml` installs SplAdder from its `v3.1.1` tag pinned to
-  commit `65ceec8` (see Deviations); conda or mamba at runtime.
+  `envs/*.yaml` specs, with every direct dependency exact-pinned;
+  `envs/SUPPA2.yaml` additionally pins `perl=5.32.1` (used by
+  `format_suppa_fields`) and `python=3.8.20`; `MAJIQ.yaml`'s pip line
+  installs OncoHarmony-Network's `majiq_academic` fork (upstream tag `v2.5`,
+  not on PyPI; pinned to commit `7612a7f`) and `envs/spladder.yaml` installs
+  SplAdder from its `v3.1.1` tag pinned to commit `65ceec8` (see
+  Deviations); conda or mamba at runtime.
 
 ## Usage
 
@@ -162,18 +163,24 @@ Deviations from upstream defaults, all recorded here:
 - **Threads only, no memory**: upstream declares threads per tool and no
   memory; the port mirrors that exactly.
 - **Shell safety, strictness and rerun isolation**: upstream Snakemake
-  quotes paths with `:q`; the port loads every `{input}`/`{output}`/
-  `{config.*}`/`{sample}`/`{log}`/`{source}` placeholder through a
-  single-quoted heredoc into shell variables, so paths with whitespace,
-  quotes, `$()`, `;`, `&` or parentheses are data and never shell syntax.
-  Every rule shell and reference builder starts with `set -euo pipefail`,
-  clears its rule-scoped stale outputs before running, isolates tool scratch
-  under a per-rule `mktemp -d` (`${TMPDIR:-/tmp}`, `trap` cleanup), and
-  fails closed on missing/empty declared outputs. Reference builders build in
-  fresh sibling scratch dirs and publish atomically after validating their
-  sentinel. `rmats_extra` is whitespace-split into argv tokens without shell
-  evaluation. All this is exercised by executed boundary-stub tests with
-  adversarial paths and injected failures.
+  quotes paths with `:q`; rule shells load every `{input}`/`{output}`/
+  `{config.*}`/`{sample}`/`{log}` placeholder through a single-quoted
+  heredoc into shell variables, so paths with whitespace, quotes, `$()`,
+  `;`, `&` or parentheses are data and never shell syntax. Reference
+  builders load raw `{config.*}` paths the same way (never the engine
+  `{source}` token, which oxo-flow v0.36.1 shell-quotes and would be captured
+  literally inside a quoted heredoc). Every rule shell and reference builder
+  starts with `set -euo pipefail`; rules clear rule-scoped stale outputs
+  before running, isolate tool scratch under a per-rule `mktemp -d`
+  (`${TMPDIR:-/tmp}`, `trap` cleanup), and fail closed on missing/empty
+  declared outputs. Reference builders build in fresh sibling scratch dirs,
+  validate their sentinel/output, then publish via a same-filesystem rename
+  swap (any old target is moved into scratch and restored if publishing the
+  new build fails; scratch removal on exit deletes the old copy). This is a
+  backup/restore swap, not an atomic cross-crash transaction. `rmats_extra`
+  is whitespace-split into argv tokens without shell evaluation. All this is
+  exercised by engine-level and executed boundary-stub tests with adversarial
+  paths and injected failures.
 - **STAR BAM-sort RAM is machine-sized by default**: upstream hardcodes
   `--limitBAMsortRAM 39050942993` (~36 GB) in `star_align`. The port adds
   the config key `star_limit_bam_sort_ram` (default `0` = auto) and sizes
@@ -201,30 +208,43 @@ Deviations from upstream defaults, all recorded here:
   the fixture kit with `--arg read_len=75` (`test/fixtures/fixture.args`,
   consumed by `test/run.sh`); set `read_len` to your actual read length for
   real data. rMATS (`--readLength`) and MAJIQ (`readlen=`) both use it.
-- **Reference builders follow config keys and publish atomically**:
-  `[[references]]` `source`/`output`/`build` paths are templated from
-  `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
+- **Reference builders follow config keys and publish via backup/restore
+  swap**: `[[references]]` `source`/`output`/`build` paths are templated
+  from `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
   `salmon_index`, `transcripts_fasta`, `suppa2_events`,
   `suppa2_events_prefix`), so pointing those keys at real data redirects the
-  auto-builds too; the defaults stay the fixture kit. Each builder loads
-  its paths through the quoted heredoc, builds in fresh sibling scratch,
-  validates the sentinel/output, and only then atomically replaces the
-  target (`suppa2_events` fails closed if no `*_strict.ioe` files are
-  produced).
-- **Git-sourced tool envs pinned by commit; SUPPA2 env now contains perl**:
+  auto-builds too; the defaults stay the fixture kit. Each builder loads raw
+  `{config.*}` paths through the quoted heredoc (not engine-quoted
+  `{source}`), builds in fresh sibling scratch, validates the sentinel or
+  event files, and publishes via `mv` from scratch; an existing target is
+  first moved into scratch and restored if the new move fails. Old target
+  contents therefore remain until the replacement is installed, but the
+  swap is not an atomic crash-proof transaction (`suppa2_events` clears stale
+  event files and fails closed if no `*_strict.ioe` files are produced).
+- **All env direct dependencies exact-pinned; git sources pinned by commit**:
   `envs/MAJIQ.yaml` installs OncoHarmony-Network's `majiq_academic` fork
   (upstream tag `v2.5`) and `envs/spladder.yaml` installs
   `ratschlab/spladder` (tag `v3.1.1`); both URLs pin the tag's commit SHA
   (`7612a7f481c648baba7468db6c275a49826319e5` and
   `65ceec839b9ff0cf96703c1605ee43667662f410`) rather than the mutable tag.
-  `envs/SUPPA2.yaml` now pins its direct dependencies exactly
-  (`python=3.8.20`, `salmon=1.10.3`, `suppa=2.3`) and adds `perl=5.32.1`
-  because `format_suppa_fields` invokes perl (upstream relied on system
-  perl); the spec's linux-64 closure solves with glibc 2.17 override.
-  Other envs pin direct analytical deps exactly; the `pip` driver and
-  SplAdder's native build toolchain (`make`, `gxx_linux-64`) are documented
-  exceptions in `test/env_pin_audit.py`. Content-hash env names change when
-  specs change, so affected envs rebuild once.
+  Every direct conda dependency in all 8 specs is now a single exact
+  `name=version` pin: `envs/SUPPA2.yaml` pins `python=3.8.20`,
+  `salmon=1.10.3`, `suppa=2.3`, `perl=5.32.1` (perl is invoked by
+  `format_suppa_fields`; upstream relied on system perl);
+  `envs/ega.yaml` pins `python=3.8.12` because it is the last 3.8 build
+  whose ncurses 6.2/zlib 1.2 closure co-solves with `samtools=1.13` on
+  linux-64 glibc 2.17 (3.8.20 requires ncurses >=6.5/libzlib >=1.3 and is
+  unsatisfiable with samtools 1.13); `MAJIQ.yaml` pins
+  `python=3.10.14`, `htslib=1.19.1`, `numpy=1.26.4`, `setuptools=75.8.2`,
+  `pip=24.0`; `rmats.yaml` pins `python=3.10.14`, `numpy=1.26.4`;
+  `spladder.yaml` pins `python=3.10.14`, `pip=24.0`, `make=4.3`,
+  `gxx_linux-64=11.4.0`. `test/env_pin_audit.py` parses actual dependency
+  entries against an explicit expected map plus the genuine 2-component
+  allowlist (`suppa=2.3`, `samtools=1.13/1.15`, `make=4.3`, `pip=24.0`) and
+  verifies required tool packages (including perl in SUPPA2) from parsed
+  deps. Linux-64 glibc-2.17 solvability was checked for every changed spec.
+  Content-hash env names change when specs change, so affected envs rebuild
+  once.
 - **`--rerun` idempotency across every rule**: each rule clears its own
   declared outputs (and rule-scoped auxiliary state) before running,
   fail-closed under strict mode. `rmats_run` additionally clears its
@@ -267,37 +287,66 @@ Attribution in `NOTICE.md`.
 bash test/run.sh   # offline acceptance suite, exits 0 (set OXO=/path/to/oxo-flow if not on PATH)
 ```
 
-The suite has three layers, all offline:
+The suite has four layers, all offline:
 
 - **Static / config**: fixture FASTQ-length and sample-group guards; `validate`,
   `lint`, `dry-run` (default, fixture override, gated MAJIQ, explicit
-  `featurecounts_strand` override), `debug` placeholder checks;
-  `test/static_audit.py` (strict mode, quoted-heredoc placeholder guard, stale
-  clearing, `rm -rf` safety, config-knob wiring, container sweep) and
-  `test/env_pin_audit.py` (exact direct pins, commit-pinned git sources,
-  required tools such as perl in SUPPA2).
+  `featurecounts_strand` override), and default `debug` placeholder checks
+  (v0.36.1 `debug` takes no `--arg`; config variants are rendered in temp
+  copies by the Python tests). `test/static_audit.py` checks strict mode,
+  quoted-heredoc interpolation (and rejects engine-quoted `{source}` inside a
+  quoted heredoc), rule stale clearing, `rm -rf` safety, comment-stripped
+  config-knob wiring, and container directives. `test/env_pin_audit.py`
+  parses actual dependency entries, enforces exact `name=version` pins against
+  an explicit expected map plus a genuine 2-component allowlist
+  (`suppa=2.3`, `samtools=1.13/1.15`, `make=4.3`, `pip=24.0`), verifies
+  commit-pinned git pip sources and required tool packages (including perl in
+  SUPPA2) from parsed dependencies — comments and env names are ignored.
+- **Engine-level `oxo-flow run`**: `test/engine_run_test.py` invokes the real
+  oxo-flow v0.36.1 `run` on temporary repo copies whose conda environment
+  blocks are removed (so rules run in the bare system shell with deterministic
+  stubs on `PATH`; shells and reference builds are unchanged). It executes the
+  default fixture end-to-end (all 34 rule instances + 3 reference builders),
+  asserts raw unquoted reference argv paths and valid sentinels/events, runs
+  adversarial config paths (spaces, single quote, `$()`, `;`, `&`,
+  parentheses) through references and all 17 rules, and injects 3 reference
+  failures (missing sentinel / zero event files) to assert fail-closed
+  behavior. The engine's wildcard guard restricts sample IDs to
+  `^[A-Za-z0-9._/-]+$`, so sample-ID metacharacters are covered by the
+  shell-level tests below.
 - **Executed boundary-stub shells**: `test/boundary_alignment.py`,
   `test/boundary_as_calling.py`, `test/strand_knobs.py`,
   `test/boundary_quoting.py` render the real expanded rule shells via
   `oxo-flow debug` and execute them under `bash` with deterministic stub tools
-  on `PATH`. They exercise every one of the 17 rules and all 3 reference
-  builders: argument/numeric assertions, stale/rerun cleanup (verified absent
-  at tool boundary), tool-failure injection, exit-0-without-output rejection,
-  per-rule scratch cleanup, all `strandness` values and explicit
-  `featurecounts_strand` overrides, MAJIQ gating (`run_majiq` off/on), paths
-  and sample IDs containing spaces, quotes, `$()`, `;`, `&`, parentheses (no
-  injected commands executed), and `rmats_extra` token splitting.
-- **Mutation sensitivity**: `test/boundary_mutations.py` reverts/removes seven
-  guards (strict mode, quoted interpolation, upstream perl regex, stale
-  cleanup, strand mapping, output validation, `read_len` wiring) and verifies
-  each mutation is caught.
+  on `PATH`. They exercise all 17 rules: argument/numeric assertions,
+  stale/rerun cleanup (verified absent at tool boundary), tool-failure
+  injection, exit-0-without-output rejection, per-rule scratch cleanup, all
+  `strandness` values and explicit `featurecounts_strand` overrides, MAJIQ
+  gating (`run_majiq` off/on), paths and sample IDs containing spaces, quotes,
+  `$()`, `;`, `&`, parentheses (no injected commands executed), and
+  `rmats_extra` token splitting/formatted SUPPA byte-equivalence.
+- **Mutation sensitivity**: `test/boundary_mutations.py` catches 9 mutation
+  groups (10 cases): strict mode, quoted interpolation, upstream perl regex,
+  stale cleanup, strand mapping, output validation, `read_len` wiring,
+  `{source}`-inside-heredoc reference regression (static audit + real engine
+  run), and env-pin mutations removing `perl=5.32.1` or weakening
+  `python=3.8.20→3.8`.
 
-Not executed by CI: real conda environment creation / real tool invocations
-on data and a full `oxo-flow run` end-to-end (needs the pinned conda envs and
-reference data; the live fleet bench performs those). CI pins oxo-flow
-v0.36.1 by versioned release asset and SHA-256 and runs these offline layers,
-so tool-level behaviour is verified by deterministic stubs and is labeled as
-such; live verification of real tools remains the bench's job.
+Not executed by CI/local tests: real conda environment creation, real tool
+invocations on data, and an `oxo-flow run` with real conda envs. The engine
+run test uses stubs with env blocks stripped; live verification of real tools
+remains the bench's job after merge.
+
+Known limitations: (a) line-oriented heredoc capture cannot represent paths
+containing embedded newlines; (b) reference index builds keep a sibling
+scratch copy while building and hold the old target in scratch until success,
+so they need roughly 2x temporary space on that filesystem; (c) the
+backup/rename swap is not atomic across a process crash; (d) lint reports 0
+errors and 19 warnings: 2 W005 (pre-existing >8 threads/no memory) and 17 W023
+shell-idiom warnings from `dirname`/`mktemp`/`find` command substitution and
+guarded `rm -rf` cleanup (up from baseline), plus 24 info notices including
+W016 lockfile notices; (e) envs are exact direct-pin specs, not full
+lockfile-pinned transitive closures (W016).
 
 ## License
 

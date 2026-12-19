@@ -124,25 +124,24 @@ source = "{config.genome_fasta}"
 # freshness (live: an interrupted genomeGenerate left STAR_index/
 # without genomeParameters.txt and the dir-exists check skipped the
 # rebuild, then STAR alignment died with exit 105). Build in a fresh
-# sibling scratch dir and publish atomically only after the sentinel exists.
+# sibling scratch dir, then publish via a same-filesystem rename swap: the
+# old target (if any) is moved into scratch and restored if publishing the
+# new index fails (so a failed rebuild cannot destroy a working index).
 output = "{config.star_index_dir}/genomeParameters.txt"
 build = """
 set -euo pipefail
 need() { for v in "$@"; do [ -n "$v" ] || { echo "star_index_dir: empty build path" >&2; exit 1; }; done; }
-safe_rm_rf() {
-    local target="$1"
-    case "$target" in
-        ""|"/"|"."|".."|"$HOME") echo "star_index_dir: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
-    esac
-    rm -rf -- "$target"
-}
 read_args() {
     IFS= read -r genome_fasta
     IFS= read -r star_dir
     IFS= read -r ref_gtf
 }
+# Use raw {config.*} paths (not the engine source placeholder): oxo-flow
+# v0.36.1 shell-quotes the source placeholder in reference builds, which
+# would be captured literally inside this quoted heredoc. Raw config
+# placeholders are inserted verbatim.
 read_args <<'__OXO_TCASIA_ARGS__'
-{source}
+{config.genome_fasta}
 {config.star_index_dir}
 {config.ref}
 __OXO_TCASIA_ARGS__
@@ -154,8 +153,16 @@ trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
 mkdir -p -- "$scratch/index"
 STAR --runMode genomeGenerate --genomeDir "$scratch/index" --genomeFastaFiles "$genome_fasta" --sjdbGTFfile "$ref_gtf" --runThreadN 8
 [ -s "$scratch/index/genomeParameters.txt" ] || { echo "star_index_dir: STAR did not produce genomeParameters.txt" >&2; exit 1; }
-safe_rm_rf "$star_dir"
-mv -- "$scratch/index" "$star_dir"
+backup=""
+if [ -e "$star_dir" ]; then
+    mv -- "$star_dir" "$scratch/old_index"
+    backup="$scratch/old_index"
+fi
+if ! mv -- "$scratch/index" "$star_dir"; then
+    if [ -n "$backup" ]; then mv -- "$backup" "$star_dir"; fi
+    echo "star_index_dir: failed to publish built index into $star_dir" >&2
+    exit 1
+fi
 [ -s "$star_dir/genomeParameters.txt" ] || { echo "star_index_dir: published index missing sentinel" >&2; exit 1; }
 """
 threads = 8
@@ -168,24 +175,17 @@ conda = "envs/ega.yaml"
 name = "salmon_index"
 source = "{config.transcripts_fasta}"
 # Sentinel-file output (same half-built-index reasoning as star_index_dir);
-# build in a fresh sibling scratch dir and publish atomically.
+# build in a fresh sibling scratch dir and publish via backup/restore swap.
 output = "{config.salmon_index}/complete_ref_lens.bin"
 build = """
 set -euo pipefail
 need() { for v in "$@"; do [ -n "$v" ] || { echo "salmon_index: empty build path" >&2; exit 1; }; done; }
-safe_rm_rf() {
-    local target="$1"
-    case "$target" in
-        ""|"/"|"."|".."|"$HOME") echo "salmon_index: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
-    esac
-    rm -rf -- "$target"
-}
 read_args() {
     IFS= read -r transcripts_fasta
     IFS= read -r salmon_dir
 }
 read_args <<'__OXO_TCASIA_ARGS__'
-{source}
+{config.transcripts_fasta}
 {config.salmon_index}
 __OXO_TCASIA_ARGS__
 need "$transcripts_fasta" "$salmon_dir"
@@ -195,8 +195,16 @@ scratch=$(mktemp -d -- "${parent}/.oxo-tcasia-salmon-index.XXXXXX")
 trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
 salmon index -t "$transcripts_fasta" -i "$scratch/index"
 [ -s "$scratch/index/complete_ref_lens.bin" ] || { echo "salmon_index: salmon did not produce complete_ref_lens.bin" >&2; exit 1; }
-safe_rm_rf "$salmon_dir"
-mv -- "$scratch/index" "$salmon_dir"
+backup=""
+if [ -e "$salmon_dir" ]; then
+    mv -- "$salmon_dir" "$scratch/old_index"
+    backup="$scratch/old_index"
+fi
+if ! mv -- "$scratch/index" "$salmon_dir"; then
+    if [ -n "$backup" ]; then mv -- "$backup" "$salmon_dir"; fi
+    echo "salmon_index: failed to publish built index into $salmon_dir" >&2
+    exit 1
+fi
 [ -s "$salmon_dir/complete_ref_lens.bin" ] || { echo "salmon_index: published index missing sentinel" >&2; exit 1; }
 """
 
@@ -223,7 +231,7 @@ read_args() {
     IFS= read -r events_ioe
 }
 read_args <<'__OXO_TCASIA_ARGS__'
-{source}
+{config.ref}
 {config.suppa2_events_prefix}
 {config.suppa2_events}
 __OXO_TCASIA_ARGS__

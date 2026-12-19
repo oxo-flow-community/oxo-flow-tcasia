@@ -45,6 +45,7 @@ def workflow_shells(path):
 
 
 def audit_shell(name, sh):
+    is_ref = ":ref:" in name
     check(sh.startswith("set -euo pipefail\n"), f"{name}: shell does not start with strict mode")
     lines = sh.splitlines()
     in_hd = False
@@ -62,8 +63,13 @@ def audit_shell(name, sh):
         (body if in_hd else outside).append(ln)
     check(not in_hd, f"{name}: unterminated heredoc")
     check(body, f"{name}: no heredoc argument block")
+    for ln in body:
+        check("{source}" not in ln,
+              f"{name}: {{source}} is shell-quoted by the engine; put the raw {{config.*}} path in the quoted heredoc")
     ph = re.compile(r"\{(?:input|output|config\.|sample|log|source)[^}]*\}")
     for ln in outside:
+        if ln.lstrip().startswith("#"):
+            continue
         m = ph.search(ln)
         check(not m, f"{name}: placeholder outside quoted heredoc: {m.group(0) if m else ''} in {ln.strip()!r}")
     # every placeholder in the workflow shell lives in the heredoc body
@@ -80,11 +86,20 @@ def audit_shell(name, sh):
         check(target.startswith('"$') or target == '"$scratch";',
               f"{name}: rm -rf target is not a quoted variable: {target!r}")
     check("exit 1" in sh, f"{name}: no fail-closed exit path")
-    has_clear = ("rm -f --" in sh) or ("safe_rm_rf" in sh)
-    check(has_clear, f"{name}: no stale-output clearing before tool run")
+    if is_ref:
+        check("mktemp -d --" in sh, f"{name}: reference builder has no scratch dir")
+        check(('mv -- "$scratch/index"' in sh) or ('mv -f -- "$scratch/events.ioe"' in sh),
+              f"{name}: reference builder does not publish from scratch via mv")
+    else:
+        has_clear = ("rm -f --" in sh) or ("safe_rm_rf" in sh)
+        check(has_clear, f"{name}: no stale-output clearing before tool run")
     if "rm -rf -- \"$target\"" in sh:
         check('""|"/"|"."|".."|"$HOME"' in sh,
               f"{name}: safe_rm_rf missing root/home/empty guard")
+
+
+def strip_comments(text):
+    return "\n".join(ln for ln in str(text).splitlines() if not ln.lstrip().startswith("#"))
 
 
 def main():
@@ -104,22 +119,22 @@ def main():
         except AuditError as e:
             errors.append(str(e))
 
-    # Config knobs must all be wired into a shell, reference builder,
-    # source, or output template (no ignored config keys).
+    # Config knobs must all be wired into actual shell/reference/input/output
+    # code (comments stripped; no ignored config keys).
     config = main_data.get("config", {})
     templates = []
     when_conditions = []
     for d in [main_data] + module_datas:
         for r in d.get("rules", []):
-            templates.append(str(r.get("shell", "")))
+            templates.append(strip_comments(r.get("shell", "")))
             for k in ("input", "output"):
-                templates.extend(str(x) for x in r.get(k, []))
+                templates.extend(strip_comments(x) for x in r.get(k, []))
             if "when" in r:
-                templates.append(str(r["when"]))
-                when_conditions.append(str(r["when"]))
+                templates.append(strip_comments(r["when"]))
+                when_conditions.append(strip_comments(r["when"]))
         for ref in d.get("references", []):
             for k in ("source", "output", "build"):
-                templates.append(str(ref.get(k, "")))
+                templates.append(strip_comments(ref.get(k, "")))
     joined = "\n".join(templates)
     for key in config:
         consumed = re.search(r"\{config\." + re.escape(key) + r"(?:\}|[^\w])", joined)
@@ -153,36 +168,32 @@ def main():
     if "s/^\\|" in fmt or ".*?" in fmt:
         errors.append("format_suppa_fields still uses the non-upstream anchored/non-greedy regex")
 
-    # Container sweep: no docker/singularity/container directives in
-    # workflow definitions or env specs; all rule/reference envs are conda
-    # specs that exist and every env file is referenced.
+    # Container sweep: recursively scan parsed workflow TOML structures for
+    # container directives, collect conda env references, and scan env spec
+    # non-comment lines; every env file must exist and be referenced.
     referenced = set()
     container_keys = {"container", "docker", "singularity", "apptainer", "podman", "image"}
-    def scan_env(env, where):
-        if not isinstance(env, dict):
-            return
-        for k, v in env.items():
-            if k in container_keys:
-                errors.append(f"{where}: container directive {k!r} present")
-            if k == "conda" and isinstance(v, str):
-                referenced.add(v)
-                if not (REPO / v).is_file():
-                    errors.append(f"{where}: missing conda env spec {v}")
-            if k == "environment":
-                scan_env(v, where)
-    for path, d in [(REPO / "main.oxoflow", main_data)] + [
-            (m, d) for m, d in zip(sorted((REPO / "modules").glob("*.oxoflow")), module_datas)]:
-        for r in d.get("rules", []):
-            scan_env(r.get("environment"), f"{path.name}:{r.get('name')}")
-        for ref in d.get("references", []):
-            scan_env(ref.get("environment"), f"{path.name}:ref:{ref.get('name')}")
-        if any(k in d for k in container_keys):
-            errors.append(f"{path.name}: container key at top level")
+    def scan_obj(obj, where):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in container_keys:
+                    errors.append(f"{where}: container directive {k!r} present")
+                if k == "conda" and isinstance(v, str):
+                    referenced.add(v)
+                    if not (REPO / v).is_file():
+                        errors.append(f"{where}: missing conda env spec {v}")
+                scan_obj(v, f"{where}.{k}")
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj):
+                scan_obj(v, f"{where}[{i}]")
+    scan_obj(main_data, "main.oxoflow")
+    for m, d in zip(sorted((REPO / "modules").glob("*.oxoflow")), module_datas):
+        scan_obj(d, m.name)
     env_files = {f"envs/{p.name}" for p in (REPO / "envs").glob("*.yaml")}
     if referenced != env_files:
         errors.append(f"env reference mismatch: unused={sorted(env_files - referenced)} missing={sorted(referenced - env_files)}")
     for p in [REPO / "main.oxoflow", *sorted((REPO / "modules").glob("*.oxoflow")), *sorted((REPO / "envs").glob("*.yaml"))]:
-        text = p.read_text()
+        text = "\n".join(ln for ln in p.read_text().splitlines() if not ln.lstrip().startswith("#"))
         for pat in (r"docker://", r"singularity:", r"^\s*container\s*=", r"container_image"):
             if re.search(pat, text, re.M):
                 errors.append(f"{p.name}: residual container directive matching {pat!r}")

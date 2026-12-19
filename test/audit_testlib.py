@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import tempfile
 import json
-import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -72,13 +71,6 @@ def shell_for(shells, rule, sample="sample_01"):
             if sample in m:
                 return shells[m]
     raise TestFailure(f"no rendered shell for {rule} sample {sample}; got {sorted(shells)[:8]}")
-
-
-def shell_for_prefix(shells, rule_fragment):
-    for k, v in shells.items():
-        if rule_fragment in k:
-            return v
-    raise TestFailure(f"no rendered shell containing {rule_fragment}")
 
 
 def clone_repo(dst):
@@ -174,34 +166,6 @@ def calls_for(root, tool):
     return [c for c in stub_calls(root) if c["tool"] == tool]
 
 
-def parse_opts(argv, value_flags, multi_flags=()):
-    """Parse GNU-style long options into {flag: value-or-list} plus positionals."""
-    opts = {}
-    pos = []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in value_flags or a in multi_flags:
-            vals = []
-            i += 1
-            while i < len(argv) and (not argv[i].startswith("-") or argv[i] == "-"):
-                vals.append(argv[i])
-                i += 1
-                if a not in multi_flags:
-                    break
-            if a in multi_flags:
-                opts[a] = vals
-            else:
-                opts[a] = vals[0] if vals else None
-            continue
-        if a.startswith("-"):
-            opts.setdefault(a, []).append(True)
-        else:
-            pos.append(a)
-        i += 1
-    return opts, pos
-
-
 def write_file(root, rel, data):
     p = Path(root) / rel
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -216,37 +180,3 @@ def assert_clean_tmp(root):
     tmp = Path(root) / "tmp"
     leftovers = list(tmp.iterdir()) if tmp.exists() else []
     check(not leftovers, f"scratch/tmp leftovers after rule exit: {leftovers}")
-
-
-def load_toml(path):
-    return tomllib.loads(Path(path).read_text())
-
-
-def render_reference_builds(root):
-    """Return {name: (output, rendered_build_shell)} for main.oxoflow references."""
-    root = Path(root)
-    data = load_toml(root / "main.oxoflow")
-    config = data.get("config", {})
-    out = {}
-    pat = r"\{(source|config\.[A-Za-z0-9_]+)\}"
-    for ref in data.get("references", []):
-        build = ref["build"]
-        source = ref.get("source", "")
-        def repl(m):
-            tok = m.group(1)
-            if tok == "source":
-                return str(source)
-            if tok.startswith("config."):
-                return str(config.get(tok.split(".", 1)[1], ""))
-            return m.group(0)
-        source = re.sub(pat, repl, source)
-        rendered = re.sub(pat, repl, build)
-        rendered_output = re.sub(pat, repl, ref["output"])
-        out[ref["name"]] = (rendered_output, rendered)
-    return out
-
-
-def safe_unlink_tree(path):
-    p = Path(path)
-    if p.exists():
-        shutil.rmtree(p, ignore_errors=True)

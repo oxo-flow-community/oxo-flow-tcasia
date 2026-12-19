@@ -139,6 +139,52 @@ def test_mutation_read_len_knob():
 RESULTS_ALIGN = "results/alignment"
 
 
+def test_mutation_reference_source_quoting():
+    """B1 regression: engine-quoted {source} inside a quoted heredoc must be
+    caught statically and by the real engine run (STAR receives literal quotes)."""
+    from engine_run_test import run_engine, strip_envs
+    tmp, root = mutated_clone()
+    try:
+        mutate_text(root / "main.oxoflow",
+                    "{config.genome_fasta}\n{config.star_index_dir}",
+                    "{source}\n{config.star_index_dir}")
+        p_static = run_static_audit(root)
+        check(p_static.returncode != 0 and "{source}" in p_static.stdout,
+              f"static audit did not catch {{source}} inside quoted heredoc: {p_static.stdout[-500:]}")
+        strip_envs(root)
+        (root / "tmp").mkdir(exist_ok=True)
+        p = run_engine(root)
+        check(p.returncode != 0, "engine run accepted {source} double-quoting regression")
+        check("STAR stub: missing --genomeFastaFiles" in p.stdout or
+              "'test/fixtures/reference/genome.fa'" in p.stdout,
+              f"engine failure did not expose quoted source path:\n{p.stdout[-1500:]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: {source} inside quoted heredoc (B1) caught by static audit and real engine run")
+
+
+def test_env_pin_mutations():
+    """B2 regressions: removing perl=5.32.1 or weakening python=3.8.20→3.8
+    must fail the env-pin audit even though comments/other env names mention them."""
+    cases = [
+        ("remove perl pin", "  - perl=5.32.1\n", "", "perl"),
+        ("weaken python pin", "python=3.8.20", "python=3.8", "python"),
+    ]
+    for name, old, new, needle in cases:
+        tmp, root = mutated_clone()
+        try:
+            mutate_text(root / "envs/SUPPA2.yaml", old, new)
+            check("perl" in (root / "envs/SUPPA2.yaml").read_text().lower(), "comment/name context missing")
+            p = subprocess.run([sys.executable, "-B", str(root / "test/env_pin_audit.py")],
+                               cwd=str(root), stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=60)
+            check(p.returncode != 0, f"env-pin audit did not catch mutation: {name}")
+            check(needle in p.stdout.lower(), f"env-pin audit failure for {name} lacks {needle}: {p.stdout[-500:]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: env-pin audit catches perl-pin removal and python 3.8.20->3.8 weakening (B2)")
+
+
 def main():
     tests = [
         test_mutation_strict_shell_static,
@@ -148,10 +194,12 @@ def main():
         test_mutation_featurecounts_strand,
         test_mutation_output_validation,
         test_mutation_read_len_knob,
+        test_mutation_reference_source_quoting,
+        test_env_pin_mutations,
     ]
     for t in tests:
         t()
-    print(f"PASS mutation/revert-sensitivity tests ({len(tests)} mutations caught)")
+    print(f"PASS mutation/revert-sensitivity tests ({len(tests)} mutation groups caught)")
     return 0
 
 

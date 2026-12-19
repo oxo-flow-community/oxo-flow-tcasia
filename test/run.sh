@@ -4,24 +4,27 @@
 #
 # Layers, all offline:
 #   1. fixture/config guards (FASTQ lengths, sample groups, fixture override)
-#   2. validate + lint + dry-run + debug (default, fixture, gated, override)
-#   3. static audit: strict + heredoc-quoted shell interpolation, stale clearing,
-#      config-knob wiring, container sweep, env pin audit
+#   2. static audit (strict + quoted-heredoc interpolation, stale clearing,
+#      config-knob wiring, container sweep) + env-pin audit (parsed deps)
+#   3. validate + lint + dry-run variants + default debug placeholder checks
 #   4. executed deterministic boundary-stub tests for every rule shell and
-#      gated branch: argument/numeric assertions, failure injection, stale/rerun
-#      cleanup, output validation, strand matrices, special-character paths,
-#      reference builders, and mutation/revert-sensitivity checks
+#      gated branch (args/numeric assertions, failure injection, stale/rerun
+#      cleanup, output validation, strand matrices, special-character paths)
+#   5. real oxo-flow v0.36.1 `run` stub tests in temp copies: 34 rule instances
+#      + 3 reference builders, adversarial config paths, reference failures
+#   6. mutation/revert-sensitivity checks (incl. reference {source} and env pins)
+# Non-destructive: never deletes caller results/.oxo-flow/logs; uses temp dirs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 export OXO
 
-# results/.oxo-flow are gitignored run state; stale checkpoints/results from a
-# previous local live run would change dry-run plans.
-rm -rf results .oxo-flow logs
-
+# Non-destructive by design: dry-run/debug read plans from clean temporary
+# workdirs (never delete the caller's results/ or .oxo-flow/ working tree
+# state), and all executed tests run in their own temp directories.
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/dry-default" "$TMP/dry-fixture" "$TMP/dry-majiq" "$TMP/dry-strand"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -103,7 +106,7 @@ echo "==> lint (warnings are acceptable, errors are not)"
 "$OXO" lint main.oxoflow
 
 echo "==> dry-run with default config"
-"$OXO" dry-run main.oxoflow --samples first:1 > "$TMP/dry-default.txt" 2>&1
+"$OXO" dry-run main.oxoflow --samples first:1 -d "$TMP/dry-default" > "$TMP/dry-default.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-default.txt" || { cat "$TMP/dry-default.txt"; fail "dry-run headline missing"; }
 grep -qF 'auto_strand=2' "$TMP/dry-default.txt" || fail "default dry-run featureCounts shell missing fr-firststrand auto derivation"
 grep -qF 'safe_rm_rf' "$TMP/dry-default.txt" || fail "default dry-run missing fail-closed stale cleanup"
@@ -114,17 +117,17 @@ fi
 
 echo "==> dry-run with fixture override"
 read -r -a FIXTURE_ARGS <<< "$(tr -d '\r' < test/fixtures/fixture.args)"
-"$OXO" dry-run main.oxoflow --samples first:1 "${FIXTURE_ARGS[@]}" > "$TMP/dry-fixture.txt" 2>&1
+"$OXO" dry-run main.oxoflow --samples first:1 "${FIXTURE_ARGS[@]}" -d "$TMP/dry-fixture" > "$TMP/dry-fixture.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-fixture.txt" || { cat "$TMP/dry-fixture.txt"; fail "fixture dry-run headline missing"; }
 if grep -q '{config\.' "$TMP/dry-fixture.txt"; then fail "unexpanded {config.*} placeholder in fixture dry-run output"; fi
 grep -qE '^75$' "$TMP/dry-fixture.txt" || fail "fixture dry-run did not render read_len=75 into the quoted argument block"
 
 echo "==> dry-run gated MAJIQ branch + explicit featureCounts strand override"
-"$OXO" dry-run main.oxoflow --samples first:1 --arg run_majiq=true --skip-ref-build > "$TMP/dry-majiq.txt" 2>&1
+"$OXO" dry-run main.oxoflow --samples first:1 --arg run_majiq=true --skip-ref-build -d "$TMP/dry-majiq" > "$TMP/dry-majiq.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-majiq.txt" || fail "run_majiq dry-run headline missing"
 grep -q 'majiq_create_ini_cohort_sample_01' "$TMP/dry-majiq.txt" || fail "run_majiq=true did not schedule MAJIQ rules"
 grep -qE '\[(run|RUN)' "$TMP/dry-majiq.txt" || fail "run_majiq plan has no run entries"
-"$OXO" dry-run main.oxoflow --samples first:1 --arg featurecounts_strand=2 > "$TMP/dry-strand.txt" 2>&1
+"$OXO" dry-run main.oxoflow --samples first:1 --arg featurecounts_strand=2 -d "$TMP/dry-strand" > "$TMP/dry-strand.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-strand.txt" || fail "strand override dry-run headline missing"
 
 echo "==> debug: expanded commands contain no literal placeholders"
@@ -140,11 +143,14 @@ python3 -B test/boundary_alignment.py
 echo "==> executed deterministic boundary tests (AS-calling rules)"
 python3 -B test/boundary_as_calling.py
 
-echo "==> strand-config, MAJIQ gating, special-path quoting, reference builders"
+echo "==> strand-config, MAJIQ gating, special-path quoting"
 python3 -B test/strand_knobs.py
 python3 -B test/boundary_quoting.py
+
+echo "==> engine-level oxo-flow run stub tests (34 rules + 3 reference builders)"
+python3 -B test/engine_run_test.py
 
 echo "==> mutation / revert-sensitivity tests"
 python3 -B test/boundary_mutations.py
 
-echo "PASS (fixtures + static/env audits + validate/lint/dry-run/debug + executed boundary/knob/quoting/mutation tests)"
+echo "PASS (fixtures + static/env audits + validate/lint/dry-run/debug + engine-level run + boundary/knob/quoting/mutation tests)"

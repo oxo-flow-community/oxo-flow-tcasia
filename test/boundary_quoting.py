@@ -6,14 +6,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_testlib import (
-    REPO, assert_clean_tmp, check, render_reference_builds, render_shells,
-    run_shell, shell_for, write_file,
-)
+from audit_testlib import REPO, assert_clean_tmp, check, render_shells, run_shell, shell_for, write_file
 from boundary_alignment import parse_star
-from boundary_support import (
-    SAMPLE, calls_for, default_shells, mark_stale, variant_workspace, workspace,
-)
+from boundary_support import SAMPLE, calls_for, variant_workspace
 
 SPECIAL_SAMPLE = "sam ple;$(touch PWNED_SAMPLE)'q (x)&y"
 SPECIAL_FILES = [
@@ -185,111 +180,19 @@ def test_rmats_extra_and_read_len():
     print("  ok rmats_extra token splitting + read_len=75 propagation; no eval injection")
 
 
-def run_ref(root, name, source_root=REPO):
-    refs = render_reference_builds(source_root)
-    out_rel, shell = refs[name]
-    p = run_shell(shell, root)
-    return p, root / out_rel, shell
-
-
-def test_reference_builds():
-    import shutil
-    with workspace() as root:
-        # star_index_dir: stale partial dir replaced atomically, sentinel validated.
-        star = root / "test/fixtures/reference/STAR_index"
-        star.mkdir(exist_ok=True)
-        (star / "stale.marker").write_text("STALE\n")
-        p, out, _ = run_ref(root, "star_index_dir")
-        check(p.returncode == 0, f"star_index ref build failed: {p.stderr[-700:]}")
-        check(out.stat().st_size > 0 and "sjdbGTFfile" in out.read_text(), "STAR sentinel missing content")
-        check(not (star / "stale.marker").exists(), "stale STAR index marker survived")
-        check(not list((root / "test/fixtures/reference").glob(".oxo-tcasia-star-index.*")),
-              "STAR reference scratch leftover")
-        assert_clean_tmp(root)
-
-        # salmon_index: stale partial dir replaced atomically.
-        sal = root / "test/fixtures/reference/salmon_index"
-        (sal / "stale.marker").parent.mkdir(parents=True, exist_ok=True)
-        (sal / "stale.marker").write_text("STALE\n")
-        p, out, _ = run_ref(root, "salmon_index")
-        check(p.returncode == 0, f"salmon_index ref build failed: {p.stderr[-700:]}")
-        check(out.stat().st_size > 0, "salmon sentinel empty")
-        check(not (sal / "stale.marker").exists(), "stale salmon index marker survived")
-        check(not list((root / "test/fixtures/reference").glob(".oxo-tcasia-salmon-index.*")),
-              "salmon reference scratch leftover")
-        assert_clean_tmp(root)
-
-        # suppa2_events: stale events + stale event-type file cleared; header deduped.
-        write_file(root, "test/fixtures/reference/events.ioe", "OLD\n")
-        write_file(root, "test/fixtures/reference/events_SS_strict.ioe", "STALE\n")
-        p, out, _ = run_ref(root, "suppa2_events")
-        check(p.returncode == 0, f"suppa2_events ref build failed: {p.stderr[-700:]}")
-        lines = out.read_text().splitlines()
-        check(len(lines) == 4, f"expected header + 3 event rows, got {lines}")
-        check(lines[0].startswith("seqname") and lines.count(lines[0]) == 1, f"header not deduped: {lines}")
-        check(any("SE1" in l for l in lines) and any("SE2" in l for l in lines) and any("MX1" in l for l in lines),
-              f"events missing rows: {lines}")
-        check(not (root / "test/fixtures/reference/events_SS_strict.ioe").exists(),
-              "stale event-type file survived")
-        check(not list((root / "test/fixtures/reference").glob(".oxo-tcasia-suppa2-events.*")),
-              "suppa reference scratch leftover")
-        assert_clean_tmp(root)
-
-        # Failure injection: exit 0 without sentinel fails closed.
-        refs = render_reference_builds(REPO)
-        shutil.rmtree(root / "test/fixtures/reference/STAR_index", ignore_errors=True)
-        p = run_shell(refs["star_index_dir"][1], root, {"STUB_SKIP_OUTPUT_TOOL": "STAR:genomeGenerate"})
-        check(p.returncode != 0, "star_index ref build accepted missing sentinel")
-        check(not (root / refs["star_index_dir"][0]).exists(), "star_index ref build published without sentinel")
-        shutil.rmtree(root / "test/fixtures/reference/salmon_index", ignore_errors=True)
-        p = run_shell(refs["salmon_index"][1], root, {"STUB_SKIP_OUTPUT_TOOL": "salmon:index"})
-        check(p.returncode != 0, "salmon_index ref build accepted missing sentinel")
-        (root / "test/fixtures/reference/events.ioe").unlink()
-        p = run_shell(refs["suppa2_events"][1], root, {"STUB_SUPPA_NO_EVENTS": "1"})
-        check(p.returncode != 0, "suppa2_events accepted zero event files")
-        check("produced no" in p.stderr, f"suppa zero-event error unclear: {p.stderr[-400:]}")
-        check(not list((root / "test/fixtures/reference").glob(".oxo-tcasia-*")),
-              "reference scratch leftover after failure")
-    print("  ok reference builders: stale replace, header dedupe (4 lines), sentinel/no-events fail-closed")
-
-
-def test_reference_builds_special_paths():
-    sp = special_paths()
-    with variant_workspace(special_replacements()) as (root, _):
-        (root / sp["star_index_dir"]).parent.mkdir(parents=True, exist_ok=True)
-        (root / sp["salmon_index"]).parent.mkdir(parents=True, exist_ok=True)
-        for key in ("genome_fasta", "ref", "transcripts_fasta"):
-            write_file(root, sp[key], ">tx\nACGT\n")
-        refs = render_reference_builds(root)
-        for name in ("star_index_dir", "salmon_index", "suppa2_events"):
-            p = run_shell(refs[name][1], root)
-            check(p.returncode == 0, f"special-path ref {name} failed: {p.stderr[-800:]}")
-            check((root / refs[name][0]).stat().st_size > 0, f"special ref output missing: {refs[name][0]}")
-            assert_no_pwned(root)
-        # output paths themselves contain the adversarial components
-        check("$(touch PWNED_STAR)" in refs["star_index_dir"][0], "STAR special output path not templated")
-        check("$(touch PWNED_EVENTS)" in refs["suppa2_events"][0], "SUPPA special output path not templated")
-    print("  ok reference builders execute safely with adversarial paths (no injection)")
-
-
 def test_rendered_shell_syntax():
     shells = render_shells("main.oxoflow", cwd=REPO)
     for name, sh in shells.items():
         p = subprocess.run(["bash", "-n"], input=sh, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         check(p.returncode == 0, f"rendered shell syntax error in {name}: {p.stderr}")
-    for name, (_, sh) in render_reference_builds(REPO).items():
-        p = subprocess.run(["bash", "-n"], input=sh, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        check(p.returncode == 0, f"reference build syntax error in {name}: {p.stderr}")
-    print(f"  ok bash -n syntax check ({len(shells)} rendered rule shells + 3 reference builders)")
+    print(f"  ok bash -n syntax check ({len(shells)} rendered rule shells; reference builders executed by engine_run_test.py)")
 
 
 def main():
     test_rendered_shell_syntax()
     test_all_rules_special_paths()
     test_rmats_extra_and_read_len()
-    test_reference_builds()
-    test_reference_builds_special_paths()
-    print("PASS special-path quoting/injection + reference-builder boundary tests")
+    print("PASS special-path quoting/injection boundary tests")
     return 0
 
 

@@ -125,8 +125,16 @@ def majiq_strand_matrix():
 
 
 def plan_statuses(extra_args):
-    cmd = [OXO, "dry-run", "main.oxoflow", "--samples", "first:1", "--json"] + extra_args
-    p = subprocess.run(cmd, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+    import shutil
+    import tempfile
+    work = tempfile.mkdtemp(prefix="oxo-tcasia-plan-")
+    try:
+        cmd = [OXO, "dry-run", "main.oxoflow", "--samples", "first:1",
+               "--json", "-d", work] + extra_args
+        p = subprocess.run(cmd, cwd=str(REPO), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, timeout=120)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     check(p.returncode == 0, f"dry-run failed: {p.stderr[-600:]}")
     d = json.loads(p.stdout)
     return {r["name"].split("::")[-1].split("_cohort_")[0]: r for r in d["plan"]}, d

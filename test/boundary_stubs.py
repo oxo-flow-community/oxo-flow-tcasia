@@ -489,10 +489,25 @@ STUBS = {
 }
 
 
-def install_all_stubs(bindir):
+def install_all_stubs(bindir, defaults=None, log_path=None, fail_tool=None, skip_tool=None):
+    """Install stub tools. Optional embedded defaults survive the engine's
+    cleared rule environment (used by the engine-level `run` tests)."""
     bindir.mkdir(parents=True, exist_ok=True)
+    d = dict(defaults or {})
+    if log_path is not None:
+        d["STUB_ARGS"] = str(log_path)
+    if fail_tool:
+        d["STUB_FAIL_TOOL"] = fail_tool
+    if skip_tool:
+        d["STUB_SKIP_OUTPUT_TOOL"] = skip_tool
+    preamble = PREAMBLE.strip("\n")
+    if d:
+        inject = ("\n_DEFAULTS = %r\nfor _k, _v in _DEFAULTS.items():\n"
+                  "    os.environ.setdefault(_k, _v)\n") % (d,)
+        preamble = preamble.replace("import json, os, sys\n",
+                                    "import json, os, sys\n" + inject, 1)
     for name, code in STUBS.items():
         path = bindir / name
-        path.write_text("#!/usr/bin/env python3\n" + PREAMBLE.strip("\n") + "\n" + textwrap.dedent(code).lstrip("\n"))
+        path.write_text("#!/usr/bin/env python3\n" + preamble + "\n" + textwrap.dedent(code).lstrip("\n"))
         path.chmod(0o755)
     return bindir
