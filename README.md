@@ -9,8 +9,8 @@
 [![CI](https://github.com/oxo-flow-community/oxo-flow-tcasia/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-tcasia/actions/workflows/ci.yml)
 
 > ⇄ Official port of [`OncoHarmony-Network/TCASIA_pipeline`](https://github.com/OncoHarmony-Network/TCASIA_pipeline) @ `06564ff1`
-> — same tools, same versions, same commands. Part of the
-> [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> — same tools, versions and rule logic; deviations are documented below.
+> Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 Paired-end RNA-seq from FASTQ to per-sample alternative-splicing calls:
 reads are trimmed and filtered with fastp, aligned with two-pass STAR and
@@ -29,11 +29,12 @@ namespaced `alignment::*` / `as_calling::*`).
 
 Requires **oxo-flow ≥ 0.14.0** (`{effective_threads}` / `{effective_memory_mb}`
 placeholders and `[references.environment]` are used by `main.oxoflow`).
-Release binary (recommended):
+CI is pinned and validated on **v0.36.1**; release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.36.1/oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz
+echo "bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz
 sudo mv oxo-flow /usr/local/bin/
 ```
@@ -72,13 +73,14 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
   fixture tests with `--arg read_len=75` (also in `test/fixtures/fixture.args`).
 - **Compute**: up to 10 threads per rule (STAR/rMATS), no memory limits set
 - **Tools**: conda envs with pinned versions (fastp 0.23.4, STAR 2.7.7a,
-  samtools 1.13/1.15, subread 2.0.1, salmon 1.10.3, suppa 2.3, rMATS 4.3.0,
-  MAJIQ 2.5, SplAdder 3.1.1; conda-forge + bioconda) — the 8 upstream
-  `envs/*.yaml` files, except `MAJIQ.yaml`'s pip line (see below:
-  `majiq==2.5` is not on PyPI, installed from OncoHarmony-Network's
-  `majiq_academic` fork at tag `v2.5`, pinned to commit `7612a7f`); conda
-  or mamba at runtime. `envs/spladder.yaml` installs SplAdder from its
-  `v3.1.1` tag pinned to commit `65ceec8` (see Deviations).
+  samtools 1.13/1.15, subread 2.0.1, salmon 1.10.3, suppa 2.3, perl 5.32.1,
+  rMATS 4.3.0, MAJIQ 2.5, SplAdder 3.1.1; conda-forge + bioconda) — the 8
+  upstream `envs/*.yaml` files, with `envs/SUPPA2.yaml` additionally pinning
+  `perl=5.32.1` (used by `format_suppa_fields`) and exact `python=3.8.20`;
+  `MAJIQ.yaml`'s pip line installs OncoHarmony-Network's `majiq_academic`
+  fork (upstream tag `v2.5`, not on PyPI; pinned to commit `7612a7f`) and
+  `envs/spladder.yaml` installs SplAdder from its `v3.1.1` tag pinned to
+  commit `65ceec8` (see Deviations); conda or mamba at runtime.
 
 ## Usage
 
@@ -119,10 +121,10 @@ Primary outputs:
 | star_align | `alignment::star_align` | STAR 2.7.7a | identical command; `params.prefix` inlined; `--limitBAMsortRAM` differs — upstream hardcodes 39050942993 (~36 G), the port defaults `star_limit_bam_sort_ram = 0` → machine-effective memory (see Deviations) |
 | sort_bam | `alignment::sort_bam` | samtools 1.15 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer over-allocated the live box — see Deviations) |
 | index_bam | `alignment::index_bam` | samtools 1.15 | identical command |
-| featurecounts | `alignment::featurecounts` | subread 2.0.1 | identical command plus explicit `-s {config.featurecounts_strand}`; default `featurecounts_strand = 0` (featureCounts' unstranded default, same counts as upstream's flag-less command); set 2 (fr-firststrand/dUTP) or 1 (fr-secondstrand/forward) to opt in |
+| featurecounts | `alignment::featurecounts` | subread 2.0.1 | same command plus explicit `-s`; `featurecounts_strand` defaults to auto (derived from `strandness`: fr-firststrand→2, fr-secondstrand→1, fr-unstranded→0), explicit 0/1/2 overrides (see Deviations) |
 | salmon_quant | `as_calling::salmon_quant` | salmon 1.10.3 | identical command; `-l` from explicit `salmon_library_type` (upstream derives it from `strandness` in tcasia_config.py) |
 | select_suppa_fields | `as_calling::select_suppa_fields` | suppa 2.3 | identical command |
-| format_suppa_fields | `as_calling::format_suppa_fields` | suppa 2.3 | equivalent perl one-liner (anchored rewrite of the upstream regex; same output — see Deviations) |
+| format_suppa_fields | `as_calling::format_suppa_fields` | suppa 2.3 | exact upstream perl expression, byte-equivalent on GENCODE-style transcript IDs (see Deviations) |
 | suppa_run | `as_calling::suppa_run` | suppa 2.3 | identical command; output prefix inlined |
 | rmats_create_input | `as_calling::rmats_create_input` | rMATS 4.3.0 | identical command |
 | rmats_run | `as_calling::rmats_run` | rMATS 4.3.0 | identical command; `--od` directory declared as the rule output |
@@ -145,70 +147,112 @@ Deviations from upstream defaults, all recorded here:
   `config.yml` files merge into one `[config]`. Upstream `01 output_dir/aligned`
   and `02 bam_dir` are the single key `aligned_dir`, making the
   alignment → AS-calling chain structural.
-- **Strandness-derived values are explicit config keys**: upstream
-  computes `salmon_library_type` (`fr-firststrand→ISR`, `fr-secondstrand→ISF`,
-  `fr-unstranded→IU`) and `majiq_strandness` (`fr-firststrand→reverse`,
-  `fr-secondstrand→forward`, `fr-unstranded→none`) in `tcasia_config.py`;
-  rMATS uses the `strandness` value directly (as upstream). Change `strandness`
-  **and** the two derived keys together.
+- **Strandness-derived values are explicit config keys with consistency
+  guards**: upstream computes `salmon_library_type`
+  (`fr-firststrand→ISR`, `fr-secondstrand→ISF`, `fr-unstranded→IU`) and
+  `majiq_strandness` (`fr-firststrand→reverse`, `fr-secondstrand→forward`,
+  `fr-unstranded→none`) in `tcasia_config.py`; rMATS uses the `strandness`
+  value directly (as upstream). The port keeps the two derived keys explicit
+  in `[config]` and makes `salmon_quant` / `majiq_create_ini` fail closed if
+  an explicit value contradicts `strandness` (so a changed `strandness`
+  cannot silently mix strands). Tested for all three `strandness` values.
 - **Helper scripts not ported**: `scripts/validate_config.py` and
   `scripts/read_length.sh` are user-facing helpers; oxo-flow validates
   config/inputs natively (`validate`, `dry-run`).
 - **Threads only, no memory**: upstream declares threads per tool and no
   memory; the port mirrors that exactly.
+- **Shell safety, strictness and rerun isolation**: upstream Snakemake
+  quotes paths with `:q`; the port loads every `{input}`/`{output}`/
+  `{config.*}`/`{sample}`/`{log}`/`{source}` placeholder through a
+  single-quoted heredoc into shell variables, so paths with whitespace,
+  quotes, `$()`, `;`, `&` or parentheses are data and never shell syntax.
+  Every rule shell and reference builder starts with `set -euo pipefail`,
+  clears its rule-scoped stale outputs before running, isolates tool scratch
+  under a per-rule `mktemp -d` (`${TMPDIR:-/tmp}`, `trap` cleanup), and
+  fails closed on missing/empty declared outputs. Reference builders build in
+  fresh sibling scratch dirs and publish atomically after validating their
+  sentinel. `rmats_extra` is whitespace-split into argv tokens without shell
+  evaluation. All this is exercised by executed boundary-stub tests with
+  adversarial paths and injected failures.
 - **STAR BAM-sort RAM is machine-sized by default**: upstream hardcodes
   `--limitBAMsortRAM 39050942993` (~36 GB) in `star_align`. The port adds
   the config key `star_limit_bam_sort_ram` (default `0` = auto) and sizes
   the limit from the machine-effective memory (`{effective_memory_mb}`),
   so STAR adapts to small boxes; set it to a byte count to pin an exact
-  value as upstream did.
-- **samtools sort buffer cap**: `sort_bam` runs
-  `samtools sort -@ {effective_threads} -m 512M` instead of upstream's
-  plain `-@ 8` — sort's default 768 MB/thread buffer over-allocated the
-  live box (`couldn't allocate memory for bam_mem`).
-- **featureCounts strandness is explicit and opt-in**: upstream invokes
-  featureCounts without `-s` (unstranded default). The port adds
-  `featurecounts_strand` (default `0` = unstranded, identical counts to
-  upstream) and passes `-s {config.featurecounts_strand}`. Set `2` for
-  fr-firststrand/dUTP or `1` for fr-secondstrand/forward when your library
-  is stranded; keep `strandness`, `salmon_library_type` and
-  `majiq_strandness` consistent with it.
+  value as upstream did. STAR temporary files use per-rule scratch via
+  `--outTmpDir`.
+- **samtools sort buffer cap and scratch**: `sort_bam` runs
+  `samtools sort -@ {effective_threads} -m 512M -T <scratch>/sort` instead
+  of upstream's plain `-@ 8` — sort's default 768 MB/thread buffer
+  over-allocated the live box (`couldn't allocate memory for bam_mem`), and
+  `-T` keeps temporary siblings out of shared cwd.
+- **featureCounts strandness is explicit and auto-derived by default**:
+  upstream invokes featureCounts without `-s` (behaves unstranded), which
+  was internally inconsistent with the shipped `strandness = fr-firststrand`
+  default (Salmon `ISR`, MAJIQ `reverse`). The port passes
+  `-s "$fc_strand"`, where an empty `featurecounts_strand` (the shipped
+  default) derives from `strandness`: `fr-firststrand→2`,
+  `fr-secondstrand→1`, `fr-unstranded→0`. An explicit `0`, `1`, or `2`
+  overrides the derivation; anything else (or an invalid `strandness`) fails
+  closed before the tool runs. This is a deliberate scientific-correctness
+  deviation from upstream's flag-less invocation.
 - **Fixture read length override**: the shipped synthetic FASTQs are 75 bp,
   while `read_len` keeps upstream's `150` default for PE150 real data. Run
   the fixture kit with `--arg read_len=75` (`test/fixtures/fixture.args`,
   consumed by `test/run.sh`); set `read_len` to your actual read length for
   real data. rMATS (`--readLength`) and MAJIQ (`readlen=`) both use it.
-- **Reference builders follow config keys**: `[[references]]`
-  `source`/`output`/`build` paths are templated from `[config]`
-  (`star_index_dir`, `genome_fasta`, `ref`, `gff`, `salmon_index`,
-  `transcripts_fasta`, `suppa2_events`, `suppa2_events_prefix`), so pointing
-  those keys at real data redirects the auto-builds too; the defaults stay
-  the fixture kit.
-- **Git-sourced tool envs pinned by commit**: `envs/MAJIQ.yaml` installs
-  OncoHarmony-Network's `majiq_academic` fork (upstream tag `v2.5`) and
-  `envs/spladder.yaml` installs `ratschlab/spladder` (tag `v3.1.1`); both
-  URLs pin the tag's commit SHA (`7612a7f481c648baba7468db6c275a49826319e5`
-  and `65ceec839b9ff0cf96703c1605ee43667662f410`) rather than the mutable
-  tag. The installed content is the same; the content-hash env name changes
-  because the spec text changed, so the two envs rebuild once.
-- **`--rerun` idempotency**: `rmats_run` clears its per-sample
-  `work/rmats/{sample}.tmp` and `{sample}/rmats` output dir before running
+- **Reference builders follow config keys and publish atomically**:
+  `[[references]]` `source`/`output`/`build` paths are templated from
+  `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
+  `salmon_index`, `transcripts_fasta`, `suppa2_events`,
+  `suppa2_events_prefix`), so pointing those keys at real data redirects the
+  auto-builds too; the defaults stay the fixture kit. Each builder loads
+  its paths through the quoted heredoc, builds in fresh sibling scratch,
+  validates the sentinel/output, and only then atomically replaces the
+  target (`suppa2_events` fails closed if no `*_strict.ioe` files are
+  produced).
+- **Git-sourced tool envs pinned by commit; SUPPA2 env now contains perl**:
+  `envs/MAJIQ.yaml` installs OncoHarmony-Network's `majiq_academic` fork
+  (upstream tag `v2.5`) and `envs/spladder.yaml` installs
+  `ratschlab/spladder` (tag `v3.1.1`); both URLs pin the tag's commit SHA
+  (`7612a7f481c648baba7468db6c275a49826319e5` and
+  `65ceec839b9ff0cf96703c1605ee43667662f410`) rather than the mutable tag.
+  `envs/SUPPA2.yaml` now pins its direct dependencies exactly
+  (`python=3.8.20`, `salmon=1.10.3`, `suppa=2.3`) and adds `perl=5.32.1`
+  because `format_suppa_fields` invokes perl (upstream relied on system
+  perl); the spec's linux-64 closure solves with glibc 2.17 override.
+  Other envs pin direct analytical deps exactly; the `pip` driver and
+  SplAdder's native build toolchain (`make`, `gxx_linux-64`) are documented
+  exceptions in `test/env_pin_audit.py`. Content-hash env names change when
+  specs change, so affected envs rebuild once.
+- **`--rerun` idempotency across every rule**: each rule clears its own
+  declared outputs (and rule-scoped auxiliary state) before running,
+  fail-closed under strict mode. `rmats_run` additionally clears its
+  per-sample `work/rmats/{sample}.tmp` and `{sample}/rmats` output dir
   (rMATS reads every prep `.rmats` file under `--tmp`, so stale prep from an
-  older `read_len` aborts the post step). `spladder_run` and
+  older `read_len` aborts the post step); `spladder_run` and
   `voila_modulize` clear their dedicated per-sample output dirs (SplAdder
   silently reuses existing pickles; Voila exits 1 if the dir already
-  contains TSVs), and `majiq_psi` clears its stale PSI outputs. Cleanup is
-  `&&`-chained and sample-scoped, so a failed cleanup stops the rule.
-- **SUPPA2 field formatting regex**: `format_suppa_fields` is the same
-  transformation as the upstream one-liner, written as an anchored regex
-  (`s/^\|.*?\|\t//` instead of upstream's capture-and-delete `s/$1//g`);
-  output is identical for the quant.sf-derived input shape.
+  contains TSVs); `majiq_psi` clears stale PSI outputs; `salmon_quant`
+  clears stale `quant.sf` and its `aux_info`/`logs` state; `star_align`
+  clears its sample prefix files and uses fresh `--outTmpDir` scratch.
+  Cleanup targets are sample-scoped and guarded against empty/root/home.
+- **SUPPA2 field formatting regex**: `format_suppa_fields` uses the exact
+  upstream perl expression
+  (`/(\|.*\|)\t/; s/$1//g; s/\|//g; print`), so output is byte-identical
+  on GENCODE-style transcript IDs and edge shapes. The earlier anchored
+  non-greedy rewrite (`s/^\|.*?\|\t//`) is gone: it removed the tab and
+  failed to reduce `ENST...|ENSG...|...|` to the first transcript ID when
+  the ID did not start with `|`. Equivalence is regression-tested against
+  the upstream one-liner on a fixture covering trailing-pipe, leading-pipe,
+  no-pipe, multi-pipe and tabbed rows.
 - **MAJIQ is license-gated**: upstream runs the MAJIQ chain unconditionally
   and fails without the academic license file. The port gates all five MAJIQ
   rules (`majiq_create_ini`, `majiq_build`, `majiq_psi`, `voila_modulize`,
   `voila_tsv`) on `run_majiq` — default `false`, so a fresh clone runs the
   rMATS/SUPPA2/SplAdder callers end-to-end; set `run_majiq = true` after
-  placing the license at `majiq_license` (commands unchanged when enabled).
+  placing the license at `majiq_license` (commands unchanged when enabled;
+  the enabled branch is plan-checked and shell-tested with stubs).
 
 ## Source
 
@@ -220,8 +264,40 @@ Attribution in `NOTICE.md`.
 ## Test
 
 ```bash
-bash test/run.sh   # offline guards + validate + lint + dry-run, exits 0
+bash test/run.sh   # offline acceptance suite, exits 0 (set OXO=/path/to/oxo-flow if not on PATH)
 ```
+
+The suite has three layers, all offline:
+
+- **Static / config**: fixture FASTQ-length and sample-group guards; `validate`,
+  `lint`, `dry-run` (default, fixture override, gated MAJIQ, explicit
+  `featurecounts_strand` override), `debug` placeholder checks;
+  `test/static_audit.py` (strict mode, quoted-heredoc placeholder guard, stale
+  clearing, `rm -rf` safety, config-knob wiring, container sweep) and
+  `test/env_pin_audit.py` (exact direct pins, commit-pinned git sources,
+  required tools such as perl in SUPPA2).
+- **Executed boundary-stub shells**: `test/boundary_alignment.py`,
+  `test/boundary_as_calling.py`, `test/strand_knobs.py`,
+  `test/boundary_quoting.py` render the real expanded rule shells via
+  `oxo-flow debug` and execute them under `bash` with deterministic stub tools
+  on `PATH`. They exercise every one of the 17 rules and all 3 reference
+  builders: argument/numeric assertions, stale/rerun cleanup (verified absent
+  at tool boundary), tool-failure injection, exit-0-without-output rejection,
+  per-rule scratch cleanup, all `strandness` values and explicit
+  `featurecounts_strand` overrides, MAJIQ gating (`run_majiq` off/on), paths
+  and sample IDs containing spaces, quotes, `$()`, `;`, `&`, parentheses (no
+  injected commands executed), and `rmats_extra` token splitting.
+- **Mutation sensitivity**: `test/boundary_mutations.py` reverts/removes seven
+  guards (strict mode, quoted interpolation, upstream perl regex, stale
+  cleanup, strand mapping, output validation, `read_len` wiring) and verifies
+  each mutation is caught.
+
+Not executed by CI: real conda environment creation / real tool invocations
+on data and a full `oxo-flow run` end-to-end (needs the pinned conda envs and
+reference data; the live fleet bench performs those). CI pins oxo-flow
+v0.36.1 by versioned release asset and SHA-256 and runs these offline layers,
+so tool-level behaviour is verified by deterministic stubs and is labeled as
+such; live verification of real tools remains the bench's job.
 
 ## License
 

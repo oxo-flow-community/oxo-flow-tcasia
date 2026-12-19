@@ -3,6 +3,9 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python=3.8
+  # perl is invoked by as_calling::format_suppa_fields (upstream SUPPA2.yaml
+  # relied on system perl; pin it in the env so the rule's tool is contained).
+  - python=3.8.20
   - salmon=1.10.3
   - suppa=2.3
+  - perl=5.32.1

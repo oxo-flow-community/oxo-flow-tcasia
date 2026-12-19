@@ -1,7 +1,11 @@
 # workflows/02_as_calling/Snakefile — four-caller alternative-splicing
 # quantification: rMATS, MAJIQ, SUPPA2, SplAdder. Rules keep upstream names
-# and command logic verbatim; the four rules/snakefile_* fragments are folded
-# in here in upstream order (majiq, rmats, suppa2, spladder).
+# and command logic; every placeholder is loaded through a quoted heredoc
+# into shell variables (equivalent to upstream Snakemake `:q`) so paths with
+# whitespace or shell metacharacters are data, never shell syntax. All rules
+# run under `set -euo pipefail`, clear their rule-scoped stale outputs before
+# running (--rerun idempotency), isolate tool scratch under
+# `${TMPDIR:-/tmp}`, and validate declared outputs.
 
 [workflow]
 name = "tcasia-as-calling"
@@ -21,11 +25,60 @@ input = [
 output = ["{config.as_out_dir}/work/suppa2/{sample}/quant.sf"]
 log = "{config.as_out_dir}/logs/suppa2/{sample}.salmon.log"
 shell = """
-mkdir -p "$(dirname {config.as_out_dir}/logs/suppa2/{sample}.salmon.log)"
-salmon quant -i {config.salmon_index} -l {config.salmon_library_type} \
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "salmon_quant: empty path argument" >&2; exit 1; }; done; }
+safe_rm_rf() {
+    local target="$1"
+    case "$target" in
+        ""|"/"|"."|".."|"$HOME") echo "salmon_quant: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
+    esac
+    rm -rf -- "$target"
+}
+read_args() {
+    IFS= read -r in_r1
+    IFS= read -r in_r2
+    IFS= read -r out_quant
+    IFS= read -r log_file
+    IFS= read -r salmon_index
+    IFS= read -r library_type
+    IFS= read -r strandness
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{input[1]}
+{output[0]}
+{log}
+{config.salmon_index}
+{config.salmon_library_type}
+{config.strandness}
+__OXO_TCASIA_ARGS__
+need "$in_r1" "$in_r2" "$out_quant" "$log_file" "$salmon_index"
+case "$strandness" in
+    fr-firststrand)  expected_lib=ISR ;;
+    fr-secondstrand) expected_lib=ISF ;;
+    fr-unstranded)   expected_lib=IU ;;
+    *) echo "salmon_quant: invalid strandness '$strandness'" >&2; exit 1 ;;
+esac
+if [ "$library_type" != "$expected_lib" ]; then
+    echo "salmon_quant: salmon_library_type '$library_type' is inconsistent with strandness '$strandness' (expected '$expected_lib')" >&2
+    exit 1
+fi
+out_dir=$(dirname -- "$out_quant")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-salmon-quant.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$log_file")"
+# --rerun idempotency: clear this sample's Salmon outputs/aux state first
+# (the sibling iso_tpm files belong to downstream rules and are cleared by
+# their own rules). Salmon creates out_dir; do not pre-create it.
+rm -f -- "$out_quant" "$out_dir/lib_format_counts.json" "$out_dir/cmd_info.json"
+safe_rm_rf "$out_dir/aux_info"
+safe_rm_rf "$out_dir/logs"
+salmon quant -i "$salmon_index" -l "$library_type" \
     --gcBias --validateMappings \
-    -1 {input[0]} -2 {input[1]} \
-    -p {threads} -o {config.as_out_dir}/work/suppa2/{sample} > {config.as_out_dir}/logs/suppa2/{sample}.salmon.log 2>&1
+    -1 "$in_r1" -2 "$in_r2" \
+    -p {threads} -o "$out_dir" > "$log_file" 2>&1
+[ -s "$out_quant" ] || { echo "salmon_quant: missing or empty quant.sf: $out_quant" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -40,7 +93,25 @@ description = "Extract isoform TPM column from the Salmon quant file"
 input = ["{config.as_out_dir}/work/suppa2/{sample}/quant.sf"]
 output = ["{config.as_out_dir}/work/suppa2/{sample}/iso_tpm.txt"]
 log = "{config.as_out_dir}/logs/suppa2/{sample}.select_fields.log"
-shell = "multipleFieldSelection.py -i {input[0]} -k 1 -f 4 -o {output[0]} > {config.as_out_dir}/logs/suppa2/{sample}.select_fields.log 2>&1"
+shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "select_suppa_fields: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_quant
+    IFS= read -r out_iso
+    IFS= read -r log_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+__OXO_TCASIA_ARGS__
+need "$in_quant" "$out_iso" "$log_file"
+mkdir -p -- "$(dirname -- "$out_iso")" "$(dirname -- "$log_file")"
+rm -f -- "$out_iso"
+multipleFieldSelection.py -i "$in_quant" -k 1 -f 4 -o "$out_iso" > "$log_file" 2>&1
+[ -s "$out_iso" ] || { echo "select_suppa_fields: missing or empty iso_tpm.txt: $out_iso" >&2; exit 1; }
+"""
 
 [rules.environment]
 conda = "envs/SUPPA2.yaml"
@@ -51,13 +122,30 @@ description = "Strip the |transcript_id| prefix from SUPPA2 TPM rows"
 input = ["{config.as_out_dir}/work/suppa2/{sample}/iso_tpm.txt"]
 output = ["{config.as_out_dir}/work/suppa2/{sample}/iso_tpm_formatted.txt"]
 log = "{config.as_out_dir}/logs/suppa2/{sample}.format_fields.log"
-shell = """perl -alne '{ s/^\\|.*?\\|\\t//; s/\\|//g; print }' {input[0]} > {output[0]} 2> {config.as_out_dir}/logs/suppa2/{sample}.format_fields.log"""
-# note: the sample-name header line (multipleFieldSelection writes it as
-# the column id) MUST be kept — SUPPA's ExpressionReader consumes line 1
-# as the header and derives min_fields/colIds from it. Stripping it made
-# the first data row the header (2 fields -> min_fields=3), so every
-# real expression row was rejected ("Unexpeced number of fields") and
-# psiPerEvent died with "No expression values have been buffered".
+# Exact upstream expression from rules/snakefile_suppa2: capture the greedy
+# `|...|` run immediately before a tab, delete it, then delete remaining
+# pipes. The header line (sample directory name written by
+# multipleFieldSelection.py) MUST be kept — SUPPA's ExpressionReader consumes
+# line 1 as the header and derives min_fields/colIds from it.
+shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "format_suppa_fields: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_iso
+    IFS= read -r out_fmt
+    IFS= read -r log_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+__OXO_TCASIA_ARGS__
+need "$in_iso" "$out_fmt" "$log_file"
+mkdir -p -- "$(dirname -- "$out_fmt")" "$(dirname -- "$log_file")"
+rm -f -- "$out_fmt"
+perl -alne '{ /(\\|.*\\|)\\t/; s/$1//g; s/\\|//g; print }' "$in_iso" > "$out_fmt" 2> "$log_file"
+[ -s "$out_fmt" ] || { echo "format_suppa_fields: missing or empty formatted file: $out_fmt" >&2; exit 1; }
+"""
 
 [rules.environment]
 conda = "envs/SUPPA2.yaml"
@@ -69,9 +157,33 @@ input = ["{config.as_out_dir}/work/suppa2/{sample}/iso_tpm_formatted.txt"]
 output = ["{config.as_out_dir}/{sample}/suppa2/{sample}_event.psi"]
 log = "{config.as_out_dir}/logs/suppa2/{sample}.psi.log"
 shell = """
-mkdir -p "$(dirname {output[0]})" "$(dirname {config.as_out_dir}/logs/suppa2/{sample}.psi.log)"
-suppa.py psiPerEvent -i {config.suppa2_events} -f {config.suppa2_min_tpm} \
-    -e {input[0]} -o {config.as_out_dir}/{sample}/suppa2/{sample}_event > {config.as_out_dir}/logs/suppa2/{sample}.psi.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "suppa_run: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_iso
+    IFS= read -r out_psi
+    IFS= read -r log_file
+    IFS= read -r events_ioe
+    IFS= read -r min_tpm
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+{config.suppa2_events}
+{config.suppa2_min_tpm}
+__OXO_TCASIA_ARGS__
+need "$in_iso" "$out_psi" "$log_file" "$events_ioe"
+case "$out_psi" in
+    *.psi) ;;
+    *) echo "suppa_run: declared output must end in .psi: $out_psi" >&2; exit 1 ;;
+esac
+prefix="${out_psi%.psi}"
+mkdir -p -- "$(dirname -- "$out_psi")" "$(dirname -- "$log_file")"
+rm -f -- "$out_psi"
+suppa.py psiPerEvent -i "$events_ioe" -f "$min_tpm" \
+    -e "$in_iso" -o "$prefix" > "$log_file" 2>&1
+[ -s "$out_psi" ] || { echo "suppa_run: missing or empty PSI output: $out_psi" >&2; exit 1; }
 """
 
 [rules.environment]
@@ -86,8 +198,24 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.as_out_dir}/work/rmats/{sample}.txt"]
 log = "{config.as_out_dir}/logs/rmats/{sample}.input.log"
 shell = """
-mkdir -p "$(dirname {output[0]})" "$(dirname {config.as_out_dir}/logs/rmats/{sample}.input.log)"
-printf '%s\\n' {input[0]} > {output[0]} 2> {config.as_out_dir}/logs/rmats/{sample}.input.log
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "rmats_create_input: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_txt
+    IFS= read -r log_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_txt" "$log_file"
+mkdir -p -- "$(dirname -- "$out_txt")" "$(dirname -- "$log_file")"
+rm -f -- "$out_txt"
+printf '%s\\n' "$in_bam" > "$out_txt" 2> "$log_file"
+[ -s "$out_txt" ] || { echo "rmats_create_input: missing or empty input list: $out_txt" >&2; exit 1; }
+[ "$(cat -- "$out_txt")" = "$in_bam" ] || { echo "rmats_create_input: input list does not equal BAM path: $out_txt" >&2; exit 1; }
 """
 
 [rules.environment]
@@ -100,26 +228,68 @@ input = ["{config.as_out_dir}/work/rmats/{sample}.txt"]
 output = ["{config.as_out_dir}/{sample}/rmats"]
 log = "{config.as_out_dir}/logs/rmats/{sample}.log"
 shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "rmats_run: empty path argument" >&2; exit 1; }; done; }
+safe_rm_rf() {
+    local target="$1"
+    case "$target" in
+        ""|"/"|"."|".."|"$HOME") echo "rmats_run: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
+    esac
+    rm -rf -- "$target"
+}
+read_args() {
+    IFS= read -r in_txt
+    IFS= read -r out_dir
+    IFS= read -r log_file
+    IFS= read -r ref_gtf
+    IFS= read -r read_len
+    IFS= read -r tmp_dir
+    IFS= read -r strandness
+    IFS= read -r cstat
+    IFS= read -r extra
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+{config.ref}
+{config.read_len}
+{config.as_out_dir}/work/rmats/{sample}.tmp
+{config.strandness}
+{config.rmats_cstat}
+{config.rmats_extra}
+__OXO_TCASIA_ARGS__
+need "$in_txt" "$out_dir" "$log_file" "$ref_gtf" "$tmp_dir"
+case "$strandness" in
+    fr-firststrand|fr-secondstrand|fr-unstranded) ;;
+    *) echo "rmats_run: invalid strandness '$strandness'" >&2; exit 1 ;;
+esac
 # --rerun idempotency: rMATS appends timestamped prep .rmats artifacts under
 # --tmp and its post step reads every .rmats file there; stale prep files from
 # an older readLength abort the post step. Clear this sample's tmp and output
-# dirs first (both sample-scoped under as_out_dir) and fail closed if cleanup
-# or mkdir fails, then run prep+post against the same fresh tmp dir.
-rm -rf {config.as_out_dir}/work/rmats/{sample}.tmp {output[0]} && \
-    mkdir -p {config.as_out_dir}/work/rmats/{sample}.tmp {config.as_out_dir}/{sample} "$(dirname {config.as_out_dir}/logs/rmats/{sample}.log)" && \
-    rmats.py \
-    --b1 {input[0]} \
-    --gtf {config.ref} \
-    --readLength {config.read_len} \
+# dirs first (both sample-scoped under as_out_dir) and fail closed on cleanup
+# or mkdir, then run prep+post against the same fresh tmp dir.
+safe_rm_rf "$tmp_dir"
+safe_rm_rf "$out_dir"
+mkdir -p -- "$tmp_dir" "$(dirname -- "$out_dir")" "$(dirname -- "$log_file")"
+extra_args=()
+if [ -n "$extra" ]; then
+    read -r -a extra_args <<< "$extra" || extra_args=()
+fi
+rmats.py \
+    --b1 "$in_txt" \
+    --gtf "$ref_gtf" \
+    --readLength "$read_len" \
     --nthread {threads} \
-    --od {output[0]} \
-    --tmp {config.as_out_dir}/work/rmats/{sample}.tmp \
-    --libType {config.strandness} \
-    --cstat {config.rmats_cstat} \
+    --od "$out_dir" \
+    --tmp "$tmp_dir" \
+    --libType "$strandness" \
+    --cstat "$cstat" \
     --statoff \
     --variable-read-length \
-    -t paired {config.rmats_extra} \
-    > {config.as_out_dir}/logs/rmats/{sample}.log 2>&1
+    -t paired ${extra_args[@]+"${extra_args[@]}"} \
+    > "$log_file" 2>&1
+[ -d "$out_dir" ] && [ -n "$(find "$out_dir" -mindepth 1 -print -quit 2>/dev/null)" ] || { echo "rmats_run: missing or empty rMATS output dir: $out_dir" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -138,11 +308,51 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.as_out_dir}/work/majiq/{sample}/build.ini"]
 log = "{config.as_out_dir}/logs/majiq/{sample}.config.log"
 shell = """
-mkdir -p "$(dirname {output[0]})" "$(dirname {config.as_out_dir}/logs/majiq/{sample}.config.log)"
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "majiq_create_ini: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_ini
+    IFS= read -r log_file
+    IFS= read -r read_len
+    IFS= read -r genome
+    IFS= read -r majiq_strand
+    IFS= read -r strandness
+    IFS= read -r sample_name
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+{config.read_len}
+{config.majiq_genome}
+{config.majiq_strandness}
+{config.strandness}
+{sample}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_ini" "$log_file" "$sample_name"
+case "$strandness" in
+    fr-firststrand)  expected_majiq=reverse ;;
+    fr-secondstrand) expected_majiq=forward ;;
+    fr-unstranded)   expected_majiq=none ;;
+    *) echo "majiq_create_ini: invalid strandness '$strandness'" >&2; exit 1 ;;
+esac
+if [ "$majiq_strand" != "$expected_majiq" ]; then
+    echo "majiq_create_ini: majiq_strandness '$majiq_strand' is inconsistent with strandness '$strandness' (expected '$expected_majiq')" >&2
+    exit 1
+fi
+case "$in_bam" in
+    *.bam) ;;
+    *) echo "majiq_create_ini: input BAM must end in .bam: $in_bam" >&2; exit 1 ;;
+esac
+bam_dir=$(dirname -- "$in_bam")
+bam_stem=$(basename -- "$in_bam" .bam)
+mkdir -p -- "$(dirname -- "$out_ini")" "$(dirname -- "$log_file")"
+rm -f -- "$out_ini"
 printf '[info]\\nreadlen=%s\\nbamdirs=%s\\ngenome=%s\\nstrandness=%s\\n[experiments]\\n%s=%s\\n' \
-    {config.read_len} {config.aligned_dir}/{sample} {config.majiq_genome} \
-    {config.majiq_strandness} {sample} {sample}_Aligned.sortedByCoord.out \
-    > {output[0]} 2> {config.as_out_dir}/logs/majiq/{sample}.config.log
+    "$read_len" "$bam_dir" "$genome" "$majiq_strand" "$sample_name" "$bam_stem" \
+    > "$out_ini" 2> "$log_file"
+[ -s "$out_ini" ] || { echo "majiq_create_ini: missing or empty build.ini: $out_ini" >&2; exit 1; }
 """
 
 [rules.environment]
@@ -160,10 +370,43 @@ output = [
 ]
 log = "{config.as_out_dir}/logs/majiq/{sample}.build.log"
 shell = """
-mkdir -p {config.as_out_dir}/{sample}/majiq "$(dirname {config.as_out_dir}/logs/majiq/{sample}.build.log)"
-majiq --license {config.majiq_license} build {config.gff} \
-    -c {input[0]} -j {threads} -o {config.as_out_dir}/{sample}/majiq \
-    --minreads {config.majiq_minreads} > {config.as_out_dir}/logs/majiq/{sample}.build.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "majiq_build: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_ini
+    IFS= read -r out_majiq
+    IFS= read -r out_sj
+    IFS= read -r out_sql
+    IFS= read -r log_file
+    IFS= read -r gff_file
+    IFS= read -r license_file
+    IFS= read -r minreads
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{output[1]}
+{output[2]}
+{log}
+{config.gff}
+{config.majiq_license}
+{config.majiq_minreads}
+__OXO_TCASIA_ARGS__
+need "$in_ini" "$out_majiq" "$out_sj" "$out_sql" "$log_file" "$gff_file" "$license_file"
+out_dir=$(dirname -- "$out_majiq")
+case "$(dirname -- "$out_sj")" in "$out_dir") ;; *) echo "majiq_build: MAJIQ outputs must share one directory" >&2; exit 1 ;; esac
+case "$out_sql" in "$out_dir"/*) ;; *) echo "majiq_build: splicegraph.sql must be in $out_dir" >&2; exit 1 ;; esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-majiq-build.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$out_dir" "$(dirname -- "$log_file")"
+rm -f -- "$out_majiq" "$out_sj" "$out_sql"
+majiq --license "$license_file" build "$gff_file" \
+    -c "$in_ini" -j {threads} -o "$out_dir" \
+    --minreads "$minreads" > "$log_file" 2>&1
+for f in "$out_majiq" "$out_sj" "$out_sql"; do
+    [ -s "$f" ] || { echo "majiq_build: missing or empty output: $f" >&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -183,12 +426,39 @@ output = [
 ]
 log = "{config.as_out_dir}/logs/majiq/{sample}.psi.log"
 shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "majiq_psi: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_majiq
+    IFS= read -r out_tsv
+    IFS= read -r out_voila
+    IFS= read -r log_file
+    IFS= read -r license_file
+    IFS= read -r sample_name
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{output[1]}
+{log}
+{config.majiq_license}
+{sample}
+__OXO_TCASIA_ARGS__
+need "$in_majiq" "$out_tsv" "$out_voila" "$log_file" "$license_file" "$sample_name"
+out_dir=$(dirname -- "$out_tsv")
+case "$(dirname -- "$out_voila")" in "$out_dir") ;; *) echo "majiq_psi: PSI outputs must share one directory" >&2; exit 1 ;; esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-majiq-psi.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$out_dir" "$(dirname -- "$log_file")"
 # --rerun idempotency: MAJIQ psi returns early without writing when no LSV
 # passes the filters, which would leave stale outputs from an earlier run.
-# Clear this rule's declared outputs before the run (fail closed on cleanup).
-rm -f {output[0]} {output[1]} && \
-    majiq --license {config.majiq_license} psi {input[0]} \
-    -n {sample} -j {threads} -o {config.as_out_dir}/{sample}/majiq > {config.as_out_dir}/logs/majiq/{sample}.psi.log 2>&1
+rm -f -- "$out_tsv" "$out_voila"
+majiq --license "$license_file" psi "$in_majiq" \
+    -n "$sample_name" -j {threads} -o "$out_dir" > "$log_file" 2>&1
+for f in "$out_tsv" "$out_voila"; do
+    [ -s "$f" ] || { echo "majiq_psi: missing or empty output: $f" >&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -208,12 +478,40 @@ input = [
 output = ["{config.as_out_dir}/{sample}/majiq/modulized"]
 log = "{config.as_out_dir}/logs/majiq/{sample}.modulize.log"
 shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "voila_modulize: empty path argument" >&2; exit 1; }; done; }
+safe_rm_rf() {
+    local target="$1"
+    case "$target" in
+        ""|"/"|"."|".."|"$HOME") echo "voila_modulize: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
+    esac
+    rm -rf -- "$target"
+}
+read_args() {
+    IFS= read -r in_sql
+    IFS= read -r in_voila
+    IFS= read -r out_dir
+    IFS= read -r log_file
+    IFS= read -r license_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{input[1]}
+{output[0]}
+{log}
+{config.majiq_license}
+__OXO_TCASIA_ARGS__
+need "$in_sql" "$in_voila" "$out_dir" "$log_file" "$license_file"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-voila-modulize.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_dir")" "$(dirname -- "$log_file")"
 # --rerun idempotency: Voila modulize exits 1 when the output directory
-# already contains TSVs; clear this sample's dedicated modulized dir first
-# and fail closed if cleanup fails.
-rm -rf {output[0]} && \
-    voila --license {config.majiq_license} modulize -d {output[0]} \
-    {input[0]} {input[1]} -j {threads} > {config.as_out_dir}/logs/majiq/{sample}.modulize.log 2>&1
+# already contains TSVs; clear this sample's dedicated modulized dir first.
+safe_rm_rf "$out_dir"
+voila --license "$license_file" modulize -d "$out_dir" \
+    "$in_sql" "$in_voila" -j {threads} > "$log_file" 2>&1
+[ -d "$out_dir" ] && [ -n "$(find "$out_dir" -mindepth 1 -print -quit 2>/dev/null)" ] || { echo "voila_modulize: missing or empty modulized dir: $out_dir" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -233,8 +531,31 @@ input = [
 output = ["{config.as_out_dir}/{sample}/majiq/{sample}.voila.tsv"]
 log = "{config.as_out_dir}/logs/majiq/{sample}.tsv.log"
 shell = """
-voila --license {config.majiq_license} tsv -f {output[0]} \
-    {input[0]} {input[1]} -j {threads} > {config.as_out_dir}/logs/majiq/{sample}.tsv.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "voila_tsv: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_sql
+    IFS= read -r in_voila
+    IFS= read -r out_tsv
+    IFS= read -r log_file
+    IFS= read -r license_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{input[1]}
+{output[0]}
+{log}
+{config.majiq_license}
+__OXO_TCASIA_ARGS__
+need "$in_sql" "$in_voila" "$out_tsv" "$log_file" "$license_file"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-voila-tsv.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_tsv")" "$(dirname -- "$log_file")"
+rm -f -- "$out_tsv"
+voila --license "$license_file" tsv -f "$out_tsv" \
+    "$in_sql" "$in_voila" -j {threads} > "$log_file" 2>&1
+[ -s "$out_tsv" ] || { echo "voila_tsv: missing or empty TSV: $out_tsv" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -252,19 +573,52 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.as_out_dir}/{sample}/spladder"]
 log = "{config.as_out_dir}/logs/spladder/{sample}.log"
 shell = """
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "spladder_run: empty path argument" >&2; exit 1; }; done; }
+safe_rm_rf() {
+    local target="$1"
+    case "$target" in
+        ""|"/"|"."|".."|"$HOME") echo "spladder_run: refusing unsafe cleanup target: '$target'" >&2; exit 1 ;;
+    esac
+    rm -rf -- "$target"
+}
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_dir
+    IFS= read -r log_file
+    IFS= read -r ref_gtf
+    IFS= read -r merge_strategy
+    IFS= read -r event_types
+    IFS= read -r confidence
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+{config.ref}
+{config.spladder_merge_strategy}
+{config.spladder_event_types}
+{config.spladder_confidence}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_dir" "$log_file" "$ref_gtf"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-spladder.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_dir")" "$(dirname -- "$log_file")"
 # --rerun idempotency: SplAdder skips counting/merging when its pickles or
 # hdf5 caches already exist under --outdir, so an old run would be silently
-# reused. Clear this sample's dedicated outdir first (fail closed on cleanup).
-rm -rf {output[0]} && \
-    mkdir -p {output[0]} "$(dirname {config.as_out_dir}/logs/spladder/{sample}.log)" && \
-    spladder build \
-    --bams {input[0]} \
-    --annotation {config.ref} \
-    --outdir {output[0]} \
+# reused. Clear this sample's dedicated outdir first, then create it fresh.
+safe_rm_rf "$out_dir"
+mkdir -p -- "$out_dir"
+spladder build \
+    --bams "$in_bam" \
+    --annotation "$ref_gtf" \
+    --outdir "$out_dir" \
     --parallel {threads} \
-    --merge-strat {config.spladder_merge_strategy} \
-    --event-types {config.spladder_event_types} \
-    --confidence {config.spladder_confidence} -v > {config.as_out_dir}/logs/spladder/{sample}.log 2>&1
+    --merge-strat "$merge_strategy" \
+    --event-types "$event_types" \
+    --confidence "$confidence" -v > "$log_file" 2>&1
+[ -d "$out_dir" ] && [ -n "$(find "$out_dir" -mindepth 1 -print -quit 2>/dev/null)" ] || { echo "spladder_run: missing or empty output dir: $out_dir" >&2; exit 1; }
 """
 
 [rules.resources]
