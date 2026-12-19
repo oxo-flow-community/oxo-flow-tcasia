@@ -3,15 +3,15 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python=3.10
-  - htslib=1.19
+  - python=3.10.14
+  - htslib=1.19.1
   # rna_majiq's Cython extensions use the deprecated numpy C API —
   # numpy 2.x breaks the ABI at import time (dtype size 88 vs 96)
-  - numpy=1.26
+  - numpy=1.26.4
   # voila's gunicorn imports pkg_resources at startup — setuptools 81+
   # removed the pkg_resources module (last version with it: 75.x)
   - setuptools=75.8.2
-  - pip
+  - pip=24.0
   - pip:
       # majiq is not on PyPI — upstream's own `majiq==2.5` line cannot
       # install. OncoHarmony-Network's majiq_academic fork (same org as

@@ -1,5 +1,10 @@
 # workflows/01_alignment/Snakefile — RNA-seq quality control and alignment.
-# Rules keep upstream names and command logic verbatim.
+# Rules keep upstream names and command logic; every placeholder is loaded
+# through a quoted heredoc into shell variables (equivalent to upstream
+# Snakemake `:q`) so paths with whitespace or shell metacharacters are data,
+# never shell syntax. All rules run under `set -euo pipefail`, clear their
+# rule-scoped stale outputs before running (--rerun idempotency), isolate
+# tool scratch under `${TMPDIR:-/tmp}`, and validate declared outputs.
 
 [workflow]
 name = "tcasia-alignment"
@@ -22,17 +27,53 @@ output = [
 ]
 log = "{config.align_out_dir}/logs/fastp/{sample}.log"
 shell = """
-mkdir -p "$(dirname {output[0]})" "$(dirname {output[2]})" "$(dirname {config.align_out_dir}/logs/fastp/{sample}.log)"
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "fastp_qc: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_r1
+    IFS= read -r in_r2
+    IFS= read -r out_r1
+    IFS= read -r out_r2
+    IFS= read -r out_html
+    IFS= read -r out_json
+    IFS= read -r log_file
+    IFS= read -r min_len
+    IFS= read -r qual_phred
+    IFS= read -r unqual_pct
+    IFS= read -r n_base
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{input[1]}
+{output[0]}
+{output[1]}
+{output[2]}
+{output[3]}
+{log}
+{config.fastp_min_length}
+{config.fastp_qualified_quality_phred}
+{config.fastp_unqualified_percent_limit}
+{config.fastp_n_base_limit}
+__OXO_TCASIA_ARGS__
+need "$in_r1" "$in_r2" "$out_r1" "$out_r2" "$out_html" "$out_json" "$log_file"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-fastp.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_r1")" "$(dirname -- "$out_html")" "$(dirname -- "$log_file")"
+rm -f -- "$out_r1" "$out_r2" "$out_html" "$out_json"
 fastp \
-    -i {input[0]} -I {input[1]} \
-    -o {output[0]} -O {output[1]} \
-    --html {output[2]} --json {output[3]} \
-    --length_required {config.fastp_min_length} \
-    --qualified_quality_phred {config.fastp_qualified_quality_phred} \
-    --unqualified_percent_limit {config.fastp_unqualified_percent_limit} \
-    --n_base_limit {config.fastp_n_base_limit} \
+    -i "$in_r1" -I "$in_r2" \
+    -o "$out_r1" -O "$out_r2" \
+    --html "$out_html" --json "$out_json" \
+    --length_required "$min_len" \
+    --qualified_quality_phred "$qual_phred" \
+    --unqualified_percent_limit "$unqual_pct" \
+    --n_base_limit "$n_base" \
     --thread {threads} --detect_adapter_for_pe \
-    > {config.align_out_dir}/logs/fastp/{sample}.log 2>&1
+    > "$log_file" 2>&1
+for f in "$out_r1" "$out_r2" "$out_html" "$out_json"; do
+    [ -s "$f" ] || { echo "fastp_qc: missing or empty output: $f" >&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -51,24 +92,61 @@ input = [
 output = ["{config.aligned_dir}/{sample}/{sample}_Aligned.out.bam"]
 log = "{config.align_out_dir}/logs/star/{sample}.log"
 shell = """
-mkdir -p "$(dirname {output[0]})" "$(dirname {config.align_out_dir}/logs/star/{sample}.log)"
-LIMIT={config.star_limit_bam_sort_ram}; [ "$LIMIT" -gt 0 ] 2>/dev/null || LIMIT=$(( {effective_memory_mb} * 1000000 ))
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "star_align: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_r1
+    IFS= read -r in_r2
+    IFS= read -r out_bam
+    IFS= read -r log_file
+    IFS= read -r star_index
+    IFS= read -r mismatch_nmax
+    IFS= read -r limit_cfg
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{input[1]}
+{output[0]}
+{log}
+{config.star_index_dir}
+{config.star_out_filter_mismatch_nmax}
+{config.star_limit_bam_sort_ram}
+__OXO_TCASIA_ARGS__
+need "$in_r1" "$in_r2" "$out_bam" "$log_file" "$star_index"
+case "$limit_cfg" in
+    ''|*[!0-9]*) echo "star_align: invalid star_limit_bam_sort_ram: '$limit_cfg'" >&2; exit 1 ;;
+esac
+lim="$limit_cfg"
+if [ "$lim" -le 0 ]; then lim=$(( {effective_memory_mb} * 1000000 )); fi
+prefix="${out_bam%Aligned.out.bam}"
+[ "$prefix" != "$out_bam" ] || { echo "star_align: output must end with Aligned.out.bam: $out_bam" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-star.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+scratch=$(cd -- "$scratch" && pwd)
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_bam")" "$(dirname -- "$log_file")"
+# --rerun idempotency: clear this sample's STAR prefix outputs (and never
+# let a stale _STARtmp dir poison two-pass) before re-running; scratch holds
+# the fresh temporary directory via --outTmpDir.
+rm -f -- "${prefix}Aligned.out.bam" "${prefix}Log.out" "${prefix}Log.progress.out" "${prefix}Log.final.out" "${prefix}SJ.out.tab" "${prefix}ReadsPerGene.out.tab"
 STAR --runThreadN {threads} \
-     --genomeDir {config.star_index_dir} \
-     --readFilesIn {input[0]} {input[1]} \
-     --outFileNamePrefix {config.aligned_dir}/{sample}/{sample}_ \
+     --genomeDir "$star_index" \
+     --readFilesIn "$in_r1" "$in_r2" \
+     --outFileNamePrefix "$prefix" \
+     --outTmpDir "$scratch/STARtmp" \
      --outSAMunmapped Within \
      --readFilesCommand zcat \
-     --outFilterMismatchNmax {config.star_out_filter_mismatch_nmax} \
+     --outFilterMismatchNmax "$mismatch_nmax" \
      --outSAMattributes All \
      --outStd Log \
-     --limitBAMsortRAM $LIMIT \
+     --limitBAMsortRAM "$lim" \
      --outSAMtype BAM Unsorted \
      --outFilterIntronMotifs RemoveNoncanonical \
      --outSAMstrandField intronMotif \
      --twopassMode Basic \
      --quantMode GeneCounts \
-     > {config.align_out_dir}/logs/star/{sample}.log 2>&1
+     > "$log_file" 2>&1
+[ -s "$out_bam" ] || { echo "star_align: missing or empty BAM: $out_bam" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -84,11 +162,28 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.out.bam"]
 output = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 log = "{config.align_out_dir}/logs/samtools/{sample}.sort.log"
 shell = """
-mkdir -p "$(dirname {config.align_out_dir}/logs/samtools/{sample}.sort.log)"
-# -@ effective_threads + capped per-thread buffer: sort's default 768MB
-# per thread over-allocated the box (live: 'couldn't allocate memory for
-# bam_mem' with -@ 8 = ~6GB on a 3.7GB machine)
-samtools sort -@ {effective_threads} -m 512M -o {output[0]} {input[0]} > {config.align_out_dir}/logs/samtools/{sample}.sort.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "sort_bam: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_bam
+    IFS= read -r log_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_bam" "$log_file"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-samtools-sort.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_bam")" "$(dirname -- "$log_file")"
+rm -f -- "$out_bam"
+# -T keeps samtools sort temp siblings in per-rule scratch (never shared cwd);
+# -m 512M caps per-thread buffers (live: default 768M/thread over-allocated).
+samtools sort -@ {effective_threads} -m 512M -T "$scratch/sort" -o "$out_bam" "$in_bam" > "$log_file" 2>&1
+[ -s "$out_bam" ] || { echo "sort_bam: missing or empty sorted BAM: $out_bam" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -104,8 +199,26 @@ input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam.bai"]
 log = "{config.align_out_dir}/logs/samtools/{sample}.index.log"
 shell = """
-mkdir -p "$(dirname {config.align_out_dir}/logs/samtools/{sample}.index.log)"
-samtools index -@ {threads} {input[0]} {output[0]} > {config.align_out_dir}/logs/samtools/{sample}.index.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "index_bam: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_bai
+    IFS= read -r log_file
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_bai" "$log_file"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-samtools-index.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_bai")" "$(dirname -- "$log_file")"
+rm -f -- "$out_bai"
+samtools index -@ {threads} "$in_bam" "$out_bai" > "$log_file" 2>&1
+[ -s "$out_bai" ] || { echo "index_bam: missing or empty BAI: $out_bai" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -120,15 +233,54 @@ description = "Count reads per gene with featureCounts"
 input = ["{config.aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam"]
 output = ["{config.aligned_dir}/{sample}/{sample}_featureCounts.txt"]
 log = "{config.align_out_dir}/logs/featurecounts/{sample}.log"
-# featurecounts_strand mirrors featureCounts -s: 0 unstranded (default,
-# matching upstream's flag-less invocation), 1 forward/fr-secondstrand,
-# 2 reverse/fr-firststrand. It is explicit so the choice is visible in the
-# plan and the scientific preflight sees the strand flag.
+# featureCounts -s: 0 unstranded, 1 forward/fr-secondstrand, 2
+# reverse/fr-firststrand. An empty featurecounts_strand (default) is derived
+# from the shared strandness (fr-firststrand->2, fr-secondstrand->1,
+# fr-unstranded->0), so the default configuration is scientifically coherent;
+# an explicit 0/1/2 overrides the derivation. Upstream omits -s (behaves as
+# unstranded); deriving -s from strandness is a deliberate, documented
+# deviation so fr-firststrand runs do not silently count antisense reads.
 shell = """
-mkdir -p "$(dirname {config.align_out_dir}/logs/featurecounts/{sample}.log)"
-featureCounts -T {threads} -p -t exon -g gene_id -s {config.featurecounts_strand} \
-    -a {config.ref} -o {output[0]} {input[0]} \
-    > {config.align_out_dir}/logs/featurecounts/{sample}.log 2>&1
+set -euo pipefail
+need() { for v in "$@"; do [ -n "$v" ] || { echo "featurecounts: empty path argument" >&2; exit 1; }; done; }
+read_args() {
+    IFS= read -r in_bam
+    IFS= read -r out_counts
+    IFS= read -r log_file
+    IFS= read -r ref_gtf
+    IFS= read -r strandness
+    IFS= read -r strand_cfg
+}
+read_args <<'__OXO_TCASIA_ARGS__'
+{input[0]}
+{output[0]}
+{log}
+{config.ref}
+{config.strandness}
+{config.featurecounts_strand}
+__OXO_TCASIA_ARGS__
+need "$in_bam" "$out_counts" "$log_file" "$ref_gtf"
+case "$strandness" in
+    fr-firststrand)  auto_strand=2 ;;
+    fr-secondstrand) auto_strand=1 ;;
+    fr-unstranded)   auto_strand=0 ;;
+    *) echo "featurecounts: invalid strandness '$strandness' (expected fr-firststrand|fr-secondstrand|fr-unstranded)" >&2; exit 1 ;;
+esac
+fc_strand="$strand_cfg"
+if [ -z "$fc_strand" ]; then fc_strand="$auto_strand"; fi
+case "$fc_strand" in
+    0|1|2) ;;
+    *) echo "featurecounts: invalid featurecounts_strand '$fc_strand' (expected 0, 1, 2, or empty for auto)" >&2; exit 1 ;;
+esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-tcasia-featurecounts.XXXXXX")
+trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
+export TMPDIR="$scratch"
+mkdir -p -- "$(dirname -- "$out_counts")" "$(dirname -- "$log_file")"
+rm -f -- "$out_counts" "${out_counts}.summary"
+featureCounts -T {threads} -p -t exon -g gene_id -s "$fc_strand" \
+    -a "$ref_gtf" -o "$out_counts" "$in_bam" \
+    > "$log_file" 2>&1
+[ -s "$out_counts" ] || { echo "featurecounts: missing or empty counts table: $out_counts" >&2; exit 1; }
 """
 
 [rules.resources]
