@@ -1,0 +1,15 @@
+name: tcasia-fastp
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::fastp=0.23.4=h125f33a_5
+  - conda-forge::_openmp_mutex=4.5=20_gnu
+  - conda-forge::isa-l=2.32.1=hb03c661_0
+  - conda-forge::libdeflate=1.26=h351257e_0
+  - conda-forge::libgcc-ng=16.2.0=h69a702a_8
+  - conda-forge::libgcc=16.2.0=ha9f2e26_8
+  - conda-forge::libgomp=16.2.0=he0feb66_8
+  - conda-forge::libstdcxx-ng=16.2.0=hdf11a46_8
+  - conda-forge::libstdcxx=16.2.0=h934c35e_8

@@ -5,10 +5,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_testlib import assert_clean_tmp, check, write_file
+from audit_testlib import (
+    assert_clean_tmp, check, run_shell, shell_for, write_file,
+)
 from boundary_support import (
     ALIGNED, AS_OUT, FORMATTED_FIXTURE, FORMAT_FIXTURE, REF, SAMPLE,
-    calls_for, fail_and_skip, mark_stale, run_rule, workspace,
+    calls_for, fail_and_skip, mark_stale, run_rule, variant_workspace, workspace,
 )
 import boundary_support as sup
 
@@ -312,7 +314,33 @@ def test_spladder_run():
         fail_and_skip("spladder_run", root, "spladder", stale_rels)
 
 
+def test_read_len_validation():
+    """read_len is canonical base-10 across rMATS/MAJIQ consumers too, so
+    pre-built-index / -t as_calling runs reject zero-padded/invalid values."""
+    for bad in ("075", "010", "08", "0", "-1", "abc", "1"):
+        with variant_workspace([("read_len = 150", f'read_len = "{bad}"')]) as (root, shells):
+            p = run_shell(shell_for(shells, "rmats_run", SAMPLE), root)
+            check(p.returncode != 0, f"rmats_run accepted invalid read_len={bad!r}")
+            check("read_len" in p.stderr, f"rmats_run failure lacks read_len diagnostic for {bad}: {p.stderr[-400:]}")
+            check(not calls_for(root, "rmats.py"), f"rmats.py ran despite invalid read_len={bad!r}")
+            p2 = run_shell(shell_for(shells, "majiq_create_ini", SAMPLE), root)
+            check(p2.returncode != 0, f"majiq_create_ini accepted invalid read_len={bad!r}")
+            check("read_len" in p2.stderr, f"majiq_create_ini failure lacks read_len diagnostic for {bad}: {p2.stderr[-400:]}")
+
+
 def main():
+    tests = [
+        test_salmon_quant, test_select_suppa_fields, test_format_suppa_fields,
+        test_suppa_run, test_rmats_create_input, test_rmats_run,
+        test_majiq_create_ini, test_majiq_build, test_majiq_psi,
+        test_voila_modulize, test_voila_tsv, test_spladder_run,
+        test_read_len_validation,
+    ]
+    for t in tests:
+        t()
+        print(f"  ok {t.__name__}")
+    print(f"PASS AS-calling boundary tests (12 rules + read_len validation: normal, args, numeric, stale/rerun, failure, no-output)")
+    return 0
     tests = [
         test_salmon_quant, test_select_suppa_fields, test_format_suppa_fields,
         test_suppa_run, test_rmats_create_input, test_rmats_run,

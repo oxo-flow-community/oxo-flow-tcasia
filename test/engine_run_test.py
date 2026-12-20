@@ -159,13 +159,22 @@ def test_engine_default_run_all_34_rules_with_references():
               f"STAR ref genomeFastaFiles not raw config path: {opts.get('--genomeFastaFiles')}")
         check(opts.get("--sjdbGTFfile") == ["test/fixtures/reference/genes.gtf"],
               f"STAR ref sjdbGTFfile: {opts.get('--sjdbGTFfile')}")
+        check(opts.get("--sjdbOverhang") == ["149"],
+              f"STAR ref --sjdbOverhang must be read_len-1=149: {opts.get('--sjdbOverhang')}")
+        check(opts.get("--genomeSAindexNbases") == ["4"],
+              f"STAR ref --genomeSAindexNbases must scale to fixture genome: {opts.get('--genomeSAindexNbases')}")
         check(re.search(r"^test/fixtures/reference/\.oxo-tcasia-star-index\.[^/]+/index$",
                         (opts.get("--genomeDir") or [""])[0]) is not None,
               f"STAR ref genomeDir not clean scratch path: {opts.get('--genomeDir')}")
         sentinel = root / "test/fixtures/reference/STAR_index/genomeParameters.txt"
         check(sentinel.stat().st_size > 0, "STAR reference sentinel missing")
-        check("sjdbGTFfile test/fixtures/reference/genes.gtf\n" in sentinel.read_text(),
-              f"STAR sentinel contains quoted/literal path: {sentinel.read_text()!r}")
+        sentinel_text = sentinel.read_text()
+        check("sjdbGTFfile test/fixtures/reference/genes.gtf\n" in sentinel_text,
+              f"STAR sentinel contains quoted/literal path: {sentinel_text!r}")
+        check("sjdbOverhang 149\n" in sentinel_text,
+              f"STAR sentinel missing sjdbOverhang 149: {sentinel_text!r}")
+        check("genomeSAindexNbases 4\n" in sentinel_text,
+              f"STAR sentinel missing genomeSAindexNbases 4: {sentinel_text!r}")
         check(not (root / "test/fixtures/reference/STAR_index/stale.marker").exists(),
               "stale STAR index marker survived reference rebuild")
 
@@ -299,11 +308,67 @@ def test_engine_reference_fail_closed():
     print("  ok engine run: 3 reference failure injections fail closed and leave no scratch/output")
 
 
+def test_engine_star_index_read_len_override():
+    tmp = tempfile.mkdtemp(prefix="oxo-tcasia-engine-star75-")
+    try:
+        root = prepare_root(tmp)
+        for mate in ("1", "2"):
+            write_file(root, f"results/alignment/clean_fastq/sample_01_{mate}.clean.fastq.gz", b"clean\n")
+        p = run_engine(root, ["--samples", "first:1", "--arg", "read_len=75",
+                              "--target", "alignment::star_align_cohort_sample_01"])
+        check(p.returncode == 0, f"read_len=75 STAR reference run failed:\n{p.stdout[-2500:]}")
+        calls = stub_calls(root)
+        star_ref = [c for c in calls if c["tool"] == "STAR" and c["sub"] == "genomeGenerate"]
+        check(len(star_ref) == 1, f"expected one STAR genomeGenerate call: {calls}")
+        opts = parse_star(star_ref[0]["argv"])
+        check(opts.get("--sjdbOverhang") == ["74"],
+              f"read_len=75 must build STAR index with sjdbOverhang 74: {opts.get('--sjdbOverhang')}")
+        check(opts.get("--genomeSAindexNbases") == ["4"],
+              f"fixture STAR index genomeSAindexNbases: {opts.get('--genomeSAindexNbases')}")
+        sentinel = (root / "test/fixtures/reference/STAR_index/genomeParameters.txt").read_text()
+        check("sjdbOverhang 74\n" in sentinel,
+              f"STAR genomeParameters.txt missing read-length overhang: {sentinel!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok engine run: fixture read_len=75 builds STAR index with --sjdbOverhang 74 + scaled genomeSAindexNbases")
+
+
+def test_engine_star_index_invalid_read_len():
+    cases = [
+        ("read_len=075", "leading zeros"),
+        ("read_len=010", "leading zeros"),
+        ("read_len=08", "leading zeros"),
+        ("read_len=0", "must be >= 2"),
+        ("read_len=-1", "invalid read_len"),
+        ("read_len=abc", "invalid read_len"),
+        ("read_len=1", "must be >= 2"),
+    ]
+    for arg, needle in cases:
+        tmp = tempfile.mkdtemp(prefix="oxo-tcasia-engine-starbad-")
+        try:
+            root = prepare_root(tmp)
+            p = run_engine(root, ["--samples", "first:1", "--arg", arg,
+                                  "--target", "alignment::star_align_cohort_sample_01"])
+            check(p.returncode != 0, f"{arg}: invalid read_len was accepted")
+            check("read_len" in p.stdout and needle in p.stdout,
+                  f"{arg}: failure lacks {needle!r}:\n{p.stdout[-1200:]}")
+            calls = stub_calls(root)
+            check(not [c for c in calls if c["tool"] == "STAR" and c["sub"] == "genomeGenerate"],
+                  f"{arg}: STAR genomeGenerate ran despite invalid read_len: {calls}")
+            check(not (root / "test/fixtures/reference/STAR_index/genomeParameters.txt").exists(),
+                  f"{arg}: STAR index sentinel published despite invalid read_len")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok engine run: zero-padded/non-canonical/invalid read_len fails closed before STAR genomeGenerate")
+
+
 def main():
     test_engine_default_run_all_34_rules_with_references()
+    test_engine_star_index_read_len_override()
+    test_engine_star_index_invalid_read_len()
     test_engine_adversarial_paths_including_references()
     test_engine_reference_fail_closed()
-    print("PASS engine-level run tests (oxo-flow v0.36.1: 34/34 default, adversarial references, fail-closed)")
+    print("PASS engine-level run tests (oxo-flow v0.36.1: 34/34 default, STAR index params, adversarial references, fail-closed)")
     return 0
 
 

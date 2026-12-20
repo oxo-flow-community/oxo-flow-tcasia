@@ -1,0 +1,13 @@
+name: tcasia-subread
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::subread=2.0.1=h7132678_2
+  - conda-forge::_openmp_mutex=4.5=20_gnu
+  - conda-forge::libgcc-ng=16.2.0=h69a702a_8
+  - conda-forge::libgcc=16.2.0=ha9f2e26_8
+  - conda-forge::libgomp=16.2.0=he0feb66_8
+  - conda-forge::libzlib=1.2.13=h4ab18f5_6
+  - conda-forge::zlib=1.2.13=h4ab18f5_6

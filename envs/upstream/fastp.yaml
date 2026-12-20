@@ -2,5 +2,6 @@ name: tcasia-fastp
 channels:
   - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
   - fastp=0.23.4

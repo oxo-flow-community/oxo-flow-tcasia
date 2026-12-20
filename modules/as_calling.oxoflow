@@ -85,7 +85,7 @@ salmon quant -i "$salmon_index" -l "$library_type" \
 threads = 8
 
 [rules.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 [[rules]]
 name = "select_suppa_fields"
@@ -114,7 +114,7 @@ multipleFieldSelection.py -i "$in_quant" -k 1 -f 4 -o "$out_iso" > "$log_file" 2
 """
 
 [rules.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 [[rules]]
 name = "format_suppa_fields"
@@ -148,7 +148,7 @@ perl -alne '{ /(\\|.*\\|)\\t/; s/$1//g; s/\\|//g; print }' "$in_iso" > "$out_fmt
 """
 
 [rules.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 [[rules]]
 name = "suppa_run"
@@ -187,7 +187,7 @@ suppa.py psiPerEvent -i "$events_ioe" -f "$min_tpm" \
 """
 
 [rules.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 # --- rMATS (rules/snakefile_rmats) ---
 
@@ -219,7 +219,7 @@ printf '%s\\n' "$in_bam" > "$out_txt" 2> "$log_file"
 """
 
 [rules.environment]
-conda = "envs/rmats.yaml"
+conda = "envs/rmats.lock.yml"
 
 [[rules]]
 name = "rmats_run"
@@ -264,6 +264,13 @@ case "$strandness" in
     fr-firststrand|fr-secondstrand|fr-unstranded) ;;
     *) echo "rmats_run: invalid strandness '$strandness'" >&2; exit 1 ;;
 esac
+case "$read_len" in
+    ''|*[!0-9]*) echo "rmats_run: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "rmats_run: read_len must be >= 2: $read_len" >&2; exit 1 ;;
+    0*) echo "rmats_run: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
+esac
+read_len=$((10#$read_len))
+[ "$read_len" -ge 2 ] || { echo "rmats_run: read_len must be >= 2: $read_len" >&2; exit 1; }
 # --rerun idempotency: rMATS appends timestamped prep .rmats artifacts under
 # --tmp and its post step reads every .rmats file there; stale prep files from
 # an older readLength abort the post step. Clear this sample's tmp and output
@@ -296,7 +303,7 @@ rmats.py \
 threads = 10
 
 [rules.environment]
-conda = "envs/rmats.yaml"
+conda = "envs/rmats.lock.yml"
 
 # --- MAJIQ (rules/snakefile_majiq) ---
 
@@ -337,6 +344,13 @@ case "$strandness" in
     fr-unstranded)   expected_majiq=none ;;
     *) echo "majiq_create_ini: invalid strandness '$strandness'" >&2; exit 1 ;;
 esac
+case "$read_len" in
+    ''|*[!0-9]*) echo "majiq_create_ini: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "majiq_create_ini: read_len must be >= 2: $read_len" >&2; exit 1 ;;
+    0*) echo "majiq_create_ini: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
+esac
+read_len=$((10#$read_len))
+[ "$read_len" -ge 2 ] || { echo "majiq_create_ini: read_len must be >= 2: $read_len" >&2; exit 1; }
 if [ "$majiq_strand" != "$expected_majiq" ]; then
     echo "majiq_create_ini: majiq_strandness '$majiq_strand' is inconsistent with strandness '$strandness' (expected '$expected_majiq')" >&2
     exit 1
@@ -356,7 +370,7 @@ printf '[info]\\nreadlen=%s\\nbamdirs=%s\\ngenome=%s\\nstrandness=%s\\n[experime
 """
 
 [rules.environment]
-conda = "envs/MAJIQ.yaml"
+conda = "envs/MAJIQ.lock.yml"
 
 [[rules]]
 name = "majiq_build"
@@ -413,7 +427,7 @@ done
 threads = 8
 
 [rules.environment]
-conda = "envs/MAJIQ.yaml"
+conda = "envs/MAJIQ.lock.yml"
 
 [[rules]]
 name = "majiq_psi"
@@ -465,7 +479,7 @@ done
 threads = 8
 
 [rules.environment]
-conda = "envs/MAJIQ.yaml"
+conda = "envs/MAJIQ.lock.yml"
 
 [[rules]]
 name = "voila_modulize"
@@ -518,7 +532,7 @@ voila --license "$license_file" modulize -d "$out_dir" \
 threads = 4
 
 [rules.environment]
-conda = "envs/MAJIQ.yaml"
+conda = "envs/MAJIQ.lock.yml"
 
 [[rules]]
 name = "voila_tsv"
@@ -562,7 +576,7 @@ voila --license "$license_file" tsv -f "$out_tsv" \
 threads = 4
 
 [rules.environment]
-conda = "envs/MAJIQ.yaml"
+conda = "envs/MAJIQ.lock.yml"
 
 # --- SplAdder (rules/snakefile_spladder) ---
 
@@ -625,4 +639,4 @@ spladder build \
 threads = 8
 
 [rules.environment]
-conda = "envs/spladder.yaml"
+conda = "envs/spladder.lock.yml"

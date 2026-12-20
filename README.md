@@ -71,17 +71,30 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
   reference checks entirely. The shipped fixture FASTQs are **75 bp** while
   `read_len` keeps the upstream default **150** for PE150 real data: run
   fixture tests with `--arg read_len=75` (also in `test/fixtures/fixture.args`).
-- **Compute**: up to 10 threads per rule (STAR/rMATS), no memory limits set
-- **Tools**: conda envs with pinned versions (fastp 0.23.4, STAR 2.7.7a,
-  samtools 1.13/1.15, subread 2.0.1, salmon 1.10.3, suppa 2.3, perl 5.32.1,
+  When the STAR index is auto-built, `--sjdbOverhang` is `read_len - 1`
+  (149 by default, 74 with the fixture override) and
+  `--genomeSAindexNbases` is scaled from the FASTA length
+  (`max(1, min(14, int(log2(genome_length)/2 - 1)))`); both values are
+  validated in the generated `genomeParameters.txt`. `read_len` is a
+  canonical base-10 integer >= 2: leading zeros (`075`, `010`, `08`) and
+  non-integer/negative values are rejected fail-closed, and the same
+  validation runs in rMATS and MAJIQ consumers.
+- **Compute**: up to 10 threads per rule (STAR/rMATS); `star_align` and the
+  STAR index builder declare 40G memory (human STAR index/alignment scale),
+  other rules remain threads-only like upstream.
+- **Tools**: conda envs with locked versions (fastp 0.23.4, STAR 2.7.7a,
+  samtools 1.13/1.15.1, subread 2.0.1, salmon 1.10.3, suppa 2.3, perl 5.32.1,
   rMATS 4.3.0, MAJIQ 2.5, SplAdder 3.1.1; conda-forge + bioconda) — the 8
-  `envs/*.yaml` specs, with every direct dependency exact-pinned;
-  `envs/SUPPA2.yaml` additionally pins `perl=5.32.1` (used by
-  `format_suppa_fields`) and `python=3.8.20`; `MAJIQ.yaml`'s pip line
-  installs OncoHarmony-Network's `majiq_academic` fork (upstream tag `v2.5`,
-  not on PyPI; pinned to commit `7612a7f`) and `envs/spladder.yaml` installs
-  SplAdder from its `v3.1.1` tag pinned to commit `65ceec8` (see
-  Deviations); conda or mamba at runtime.
+  runtime specifications are `envs/*.lock.yml`, each pinning the complete
+  conda closure as exact `channel::name=version=build` entries. MAJIQ and
+  SplAdder lockfiles additionally pin the complete external pip dependency
+  closure (`name==version`) and the commit-pinned git source: MAJIQ installs
+  OncoHarmony-Network's `majiq_academic` fork (upstream tag `v2.5`, not on
+  PyPI; commit `7612a7f`) and SplAdder comes from its `v3.1.1` tag (commit
+  `65ceec8`). Direct-pin audit sources live in `envs/upstream/*.yaml`;
+  `envs/closure-manifest.json` records the exact package sets and source
+  hashes, and `test/check_env_locks.py` requires exact equality. Conda or
+  mamba at runtime; see Deviations.
 
 ## Usage
 
@@ -119,9 +132,9 @@ Primary outputs:
 | Upstream rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | fastp_qc | `alignment::fastp_qc` | fastp 0.23.4 | identical command; input layout from `[[sample_groups]]` + `reads_dir` instead of samples.tsv |
-| star_align | `alignment::star_align` | STAR 2.7.7a | identical command; `params.prefix` inlined; `--limitBAMsortRAM` differs — upstream hardcodes 39050942993 (~36 G), the port defaults `star_limit_bam_sort_ram = 0` → machine-effective memory (see Deviations) |
-| sort_bam | `alignment::sort_bam` | samtools 1.15 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer over-allocated the live box — see Deviations) |
-| index_bam | `alignment::index_bam` | samtools 1.15 | identical command |
+| star_align | `alignment::star_align` | STAR 2.7.7a | identical command; `params.prefix` inlined; declares `threads=10, memory=40G`; `--limitBAMsortRAM` differs — upstream hardcodes 39050942993 (~36 G), the port defaults `star_limit_bam_sort_ram = 0` → effective declared memory, clamped to the host (see Deviations) |
+| sort_bam | `alignment::sort_bam` | samtools 1.15.1 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer over-allocated the live box — see Deviations) |
+| index_bam | `alignment::index_bam` | samtools 1.15.1 | identical command |
 | featurecounts | `alignment::featurecounts` | subread 2.0.1 | same command plus explicit `-s`; `featurecounts_strand` defaults to auto (derived from `strandness`: fr-firststrand→2, fr-secondstrand→1, fr-unstranded→0), explicit 0/1/2 overrides (see Deviations) |
 | salmon_quant | `as_calling::salmon_quant` | salmon 1.10.3 | identical command; `-l` from explicit `salmon_library_type` (upstream derives it from `strandness` in tcasia_config.py) |
 | select_suppa_fields | `as_calling::select_suppa_fields` | suppa 2.3 | identical command |
@@ -160,8 +173,21 @@ Deviations from upstream defaults, all recorded here:
 - **Helper scripts not ported**: `scripts/validate_config.py` and
   `scripts/read_length.sh` are user-facing helpers; oxo-flow validates
   config/inputs natively (`validate`, `dry-run`).
-- **Threads only, no memory**: upstream declares threads per tool and no
-  memory; the port mirrors that exactly.
+- **STAR memory and index-parameter scaling**: upstream declares threads per
+  tool and no memory; the port declares `memory = "40G"` on both
+  `alignment::star_align` and the `star_index_dir` builder so a scheduler
+  reserves human STAR-index/alignment memory, while the remaining rules stay
+  threads-only like upstream. The auto-built STAR index now passes
+  `--sjdbOverhang $((read_len - 1))` and computes
+  `--genomeSAindexNbases` from the genome FASTA
+  (`max(1, min(14, int(log2(length)/2 - 1)))`, so the 2500 bp fixture uses 4
+  instead of STAR's default 14). `read_len` must be a canonical base-10
+  integer >= 2: leading zeros are rejected fail-closed and all
+  arithmetic uses `10#` base-10 normalization, avoiding bash octal hazards
+  (`075`, `08`); rMATS and MAJIQ validate the same value. Both generated
+  parameters are validated against `genomeParameters.txt`. This removes the
+  default-100 overhang loss for 150 bp reads and the small-genome index
+  failure.
 - **Shell safety, strictness and rerun isolation**: upstream Snakemake
   quotes paths with `:q`; rule shells load every `{input}`/`{output}`/
   `{config.*}`/`{sample}`/`{log}` placeholder through a single-quoted
@@ -181,13 +207,14 @@ Deviations from upstream defaults, all recorded here:
   is whitespace-split into argv tokens without shell evaluation. All this is
   exercised by engine-level and executed boundary-stub tests with adversarial
   paths and injected failures.
-- **STAR BAM-sort RAM is machine-sized by default**: upstream hardcodes
-  `--limitBAMsortRAM 39050942993` (~36 GB) in `star_align`. The port adds
-  the config key `star_limit_bam_sort_ram` (default `0` = auto) and sizes
-  the limit from the machine-effective memory (`{effective_memory_mb}`),
-  so STAR adapts to small boxes; set it to a byte count to pin an exact
-  value as upstream did. STAR temporary files use per-rule scratch via
-  `--outTmpDir`.
+- **STAR BAM-sort RAM is sized from declared/effective memory by default**:
+  upstream hardcodes `--limitBAMsortRAM 39050942993` (~36 GB) in `star_align`.
+  The port declares `memory = "40G"` for `star_align`, adds the config key
+  `star_limit_bam_sort_ram` (default `0` = auto), and sizes the limit from
+  the effective memory (`{effective_memory_mb}` — 40G declared, clamped to
+  the host); set it to a canonical base-10 byte count to pin an exact value
+  as upstream did (leading zeros are rejected before bash arithmetic).
+  STAR temporary files use per-rule scratch via `--outTmpDir`.
 - **samtools sort buffer cap and scratch**: `sort_bam` runs
   `samtools sort -@ {effective_threads} -m 512M -T <scratch>/sort` instead
   of upstream's plain `-@ 8` — sort's default 768 MB/thread buffer
@@ -207,7 +234,8 @@ Deviations from upstream defaults, all recorded here:
   while `read_len` keeps upstream's `150` default for PE150 real data. Run
   the fixture kit with `--arg read_len=75` (`test/fixtures/fixture.args`,
   consumed by `test/run.sh`); set `read_len` to your actual read length for
-  real data. rMATS (`--readLength`) and MAJIQ (`readlen=`) both use it.
+  real data. rMATS (`--readLength`), MAJIQ (`readlen=`) and the auto-built
+  STAR index (`--sjdbOverhang read_len - 1`) all use it.
 - **Reference builders follow config keys and publish via backup/restore
   swap**: `[[references]]` `source`/`output`/`build` paths are templated
   from `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
@@ -217,34 +245,44 @@ Deviations from upstream defaults, all recorded here:
   `{config.*}` paths through the quoted heredoc (not engine-quoted
   `{source}`), builds in fresh sibling scratch, validates the sentinel or
   event files, and publishes via `mv` from scratch; an existing target is
-  first moved into scratch and restored if the new move fails. Old target
-  contents therefore remain until the replacement is installed, but the
-  swap is not an atomic crash-proof transaction (`suppa2_events` clears stale
-  event files and fails closed if no `*_strict.ioe` files are produced).
-- **All env direct dependencies exact-pinned; git sources pinned by commit**:
-  `envs/MAJIQ.yaml` installs OncoHarmony-Network's `majiq_academic` fork
-  (upstream tag `v2.5`) and `envs/spladder.yaml` installs
-  `ratschlab/spladder` (tag `v3.1.1`); both URLs pin the tag's commit SHA
-  (`7612a7f481c648baba7468db6c275a49826319e5` and
-  `65ceec839b9ff0cf96703c1605ee43667662f410`) rather than the mutable tag.
-  Every direct conda dependency in all 8 specs is now a single exact
-  `name=version` pin: `envs/SUPPA2.yaml` pins `python=3.8.20`,
-  `salmon=1.10.3`, `suppa=2.3`, `perl=5.32.1` (perl is invoked by
-  `format_suppa_fields`; upstream relied on system perl);
-  `envs/ega.yaml` pins `python=3.8.12` because it is the last 3.8 build
-  whose ncurses 6.2/zlib 1.2 closure co-solves with `samtools=1.13` on
-  linux-64 glibc 2.17 (3.8.20 requires ncurses >=6.5/libzlib >=1.3 and is
-  unsatisfiable with samtools 1.13); `MAJIQ.yaml` pins
-  `python=3.10.14`, `htslib=1.19.1`, `numpy=1.26.4`, `setuptools=75.8.2`,
-  `pip=24.0`; `rmats.yaml` pins `python=3.10.14`, `numpy=1.26.4`;
-  `spladder.yaml` pins `python=3.10.14`, `pip=24.0`, `make=4.3`,
-  `gxx_linux-64=11.4.0`. `test/env_pin_audit.py` parses actual dependency
-  entries against an explicit expected map plus the genuine 2-component
-  allowlist (`suppa=2.3`, `samtools=1.13/1.15`, `make=4.3`, `pip=24.0`) and
-  verifies required tool packages (including perl in SUPPA2) from parsed
-  deps. Linux-64 glibc-2.17 solvability was checked for every changed spec.
-  Content-hash env names change when specs change, so affected envs rebuild
-  once.
+  first moved into scratch and restored if the new move fails. The STAR
+  builder additionally validates `read_len` and checks that
+  `genomeParameters.txt` records the requested `sjdbOverhang` and
+  `genomeSAindexNbases` before publishing. Old target contents therefore
+  remain until the replacement is installed, but the swap is not an atomic
+  crash-proof transaction (`suppa2_events` clears stale event files and fails
+  closed if no `*_strict.ioe` files are produced).
+- **Full exact runtime environment closures with commit-pinned git sources**:
+  the 8 runtime specifications are `envs/*.lock.yml`; each pins the complete
+  conda closure as exact `channel::name=version=build` entries
+  (conda-forge/bioconda, linux-64), and MAJIQ/SplAdder locks additionally pin
+  the complete external pip dependency closure as exact `name==version`
+  pins plus the commit-pinned git source. The direct-pin audit sources live
+  in `envs/upstream/*.yaml`: `envs/upstream/SUPPA2.yaml` pins
+  `python=3.8.20`, `salmon=1.10.3`, `suppa=2.3`, `perl=5.32.1` (perl is
+  invoked by `format_suppa_fields`; upstream relied on system perl);
+  `envs/upstream/ega.yaml` pins `star=2.7.7a`, `samtools=1.13`,
+  `python=3.8.12` (the last 3.8 build whose ncurses 6.2/zlib 1.2 closure
+  co-solves with samtools 1.13 on linux-64 glibc 2.17);
+  `envs/upstream/MAJIQ.yaml` pins `python=3.10.14`, `htslib=1.19.1`,
+  `numpy=1.26.4`, `setuptools=75.8.2`, `pip=24.0` and installs the
+  OncoHarmony-Network `majiq_academic` fork (tag v2.5, commit
+  `7612a7f481c648baba7468db6c275a49826319e5`); `envs/upstream/rmats.yaml`
+  pins `rmats=4.3.0`, `python=3.10.14`, `numpy=1.26.4`;
+  `envs/upstream/samtools1.yaml` pins `samtools=1.15.1`;
+  `envs/upstream/spladder.yaml` pins `python=3.10.14`, `pip=24.0`,
+  `make=4.3`, `gxx_linux-64=11.4.0` and installs `ratschlab/spladder` (tag
+  v3.1.1, commit `65ceec839b9ff0cf96703c1605ee43667662f410`);
+  fastp/subread pins are in `envs/upstream/fastp.yaml` and `subread.yaml`.
+  `test/env_pin_audit.py` parses the source specs against an explicit
+  expected map plus the genuine 2-component allowlist
+  (`suppa=2.3`, `samtools=1.13`, `make=4.3`, `pip=24.0`) and verifies git
+  commits and required tool packages; `envs/closure-manifest.json` records
+  each lock's exact conda package set, exact pip pins, git sources and
+  source sha256. `test/check_env_locks.py` requires exact set equality (so
+  deletion, addition, unpin, source-hash and git-commit drift all fail) and
+  offers `--solve` live conda re-solves. Content-hash env names change when
+  specs change, so affected envs rebuild once.
 - **`--rerun` idempotency across every rule**: each rule clears its own
   declared outputs (and rule-scoped auxiliary state) before running,
   fail-closed under strict mode. `rmats_run` additionally clears its
@@ -296,18 +334,30 @@ The suite has four layers, all offline:
   copies by the Python tests). `test/static_audit.py` checks strict mode,
   quoted-heredoc interpolation (and rejects engine-quoted `{source}` inside a
   quoted heredoc), rule stale clearing, `rm -rf` safety, comment-stripped
-  config-knob wiring, and container directives. `test/env_pin_audit.py`
-  parses actual dependency entries, enforces exact `name=version` pins against
-  an explicit expected map plus a genuine 2-component allowlist
-  (`suppa=2.3`, `samtools=1.13/1.15`, `make=4.3`, `pip=24.0`), verifies
-  commit-pinned git pip sources and required tool packages (including perl in
-  SUPPA2) from parsed dependencies — comments and env names are ignored.
+  config-knob wiring, container directives, STAR resource contract
+  (`star_align` and `star_index_dir` memory/threads), STAR index parameter
+  wiring, and base-10 numeric guards (`10#$read_len`/`10#$limit_cfg`,
+  leading-zero rejection). `test/env_pin_audit.py` parses actual dependency entries from
+  `envs/upstream/*.yaml`, enforces exact `name=version` pins against an
+  explicit expected map plus a genuine 2-component allowlist (`suppa=2.3`,
+  `samtools=1.13`, `make=4.3`, `pip=24.0`), verifies commit-pinned git pip
+  sources and required tool packages (including perl in SUPPA2) from parsed
+  dependencies — comments and env names are ignored. `test/check_env_locks.py`
+  audits all 8 runtime `envs/*.lock.yml` files: exact conda
+  `channel::name=version=build` closure, exact pip pins and git commits,
+  source hashes, and exact equality with `envs/closure-manifest.json`
+  (with optional live `--solve` re-solves).
 - **Engine-level `oxo-flow run`**: `test/engine_run_test.py` invokes the real
   oxo-flow v0.36.1 `run` on temporary repo copies whose conda environment
   blocks are removed (so rules run in the bare system shell with deterministic
   stubs on `PATH`; shells and reference builds are unchanged). It executes the
   default fixture end-to-end (all 34 rule instances + 3 reference builders),
   asserts raw unquoted reference argv paths and valid sentinels/events, runs
+  STAR index builds with default `read_len=150` (`--sjdbOverhang 149`,
+  `--genomeSAindexNbases 4`) and fixture `read_len=75`
+  (`--sjdbOverhang 74`) checking `genomeParameters.txt`, rejects
+  zero-padded/non-canonical/invalid `read_len` (`075`, `010`, `08`, `0`,
+  `-1`, `abc`, `1`) before STAR, runs
   adversarial config paths (spaces, single quote, `$()`, `;`, `&`,
   parentheses) through references and all 17 rules, and injects 3 reference
   failures (missing sentinel / zero event files) to assert fail-closed
@@ -322,15 +372,22 @@ The suite has four layers, all offline:
   stale/rerun cleanup (verified absent at tool boundary), tool-failure
   injection, exit-0-without-output rejection, per-rule scratch cleanup, all
   `strandness` values and explicit `featurecounts_strand` overrides, MAJIQ
-  gating (`run_majiq` off/on), paths and sample IDs containing spaces, quotes,
-  `$()`, `;`, `&`, parentheses (no injected commands executed), and
-  `rmats_extra` token splitting/formatted SUPPA byte-equivalence.
-- **Mutation sensitivity**: `test/boundary_mutations.py` catches 9 mutation
-  groups (10 cases): strict mode, quoted interpolation, upstream perl regex,
+  gating (`run_majiq` off/on), STAR explicit/auto BAM-sort RAM and the
+  resource contract that declared `memory` feeds `{effective_memory_mb}`,
+  zero-padded `star_limit_bam_sort_ram` rejection, rMATS/MAJIQ `read_len`
+  validation (`075`/`010`/`08`/`0`/`-1`/`abc`/`1`), paths and sample IDs
+  containing spaces, quotes, `$()`, `;`, `&`, parentheses (no injected
+  commands executed), and `rmats_extra` token splitting/formatted SUPPA
+  byte-equivalence.
+- **Mutation sensitivity**: `test/boundary_mutations.py` catches 12 mutation
+  groups (24 cases): strict mode, quoted interpolation, upstream perl regex,
   stale cleanup, strand mapping, output validation, `read_len` wiring,
   `{source}`-inside-heredoc reference regression (static audit + real engine
-  run), and env-pin mutations removing `perl=5.32.1` or weakening
-  `python=3.8.20→3.8`.
+  run), STAR memory resource contract, STAR index overhang/SA-index flags
+  individually, `read_len` guard, and octal-regression mutations, env-pin
+  mutations removing `perl=5.32.1` or weakening `python=3.8.20→3.8`, and 8
+  exact-closure mutations (conda/pip deletion/addition, unpin, source hash,
+  manifest, git commit).
 
 Not executed by CI/local tests: real conda environment creation, real tool
 invocations on data, and an `oxo-flow run` with real conda envs. The engine
@@ -342,11 +399,17 @@ containing embedded newlines; (b) reference index builds keep a sibling
 scratch copy while building and hold the old target in scratch until success,
 so they need roughly 2x temporary space on that filesystem; (c) the
 backup/rename swap is not atomic across a process crash; (d) lint reports 0
-errors and 19 warnings: 2 W005 (pre-existing >8 threads/no memory) and 17 W023
+errors and 18 warnings: 1 W005 (`as_calling::rmats_run` >8 threads, no
+memory declaration — upstream declares no rMATS memory) and 17 W023
 shell-idiom warnings from `dirname`/`mktemp`/`find` command substitution and
-guarded `rm -rf` cleanup (up from baseline), plus 24 info notices including
-W016 lockfile notices; (e) envs are exact direct-pin specs, not full
-lockfile-pinned transitive closures (W016).
+guarded `rm -rf` cleanup, plus 7 info W007 leaf-rule notices; all W016
+lockfile notices are gone because every runtime env is an `envs/*.lock.yml`;
+(e) MAJIQ/SplAdder git sources are installed by pip from commit-pinned URLs
+and all runtime plus declared build dependencies are exact-pinned in their
+lockfiles, but pip's default PEP 517 build isolation still resolves the
+upstream build-system requirements in a temporary build environment rather
+than reading the installed pins (MAJIQ's pyproject pins Cython 0.29.32;
+SplAdder's setup_requires needs pytest-runner).
 
 ## License
 
