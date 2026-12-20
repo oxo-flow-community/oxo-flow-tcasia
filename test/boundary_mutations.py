@@ -219,19 +219,20 @@ def test_mutation_star_memory_contract():
 
 
 def test_mutation_star_index_params():
-    """Star index guards: omitting --sjdbOverhang or relaxing read_len validation
-    must be caught by the engine tests (old behavior fails)."""
-    tmp, root = mutated_clone()
-    try:
-        mutate_text(root / "main.oxoflow",
-                    '--sjdbOverhang "$overhang" --genomeSAindexNbases "$sa_nbases" ', "")
-        p = _star_target_run(root)
-        check(p.returncode != 0, "mutation removing STAR index parameter flags was accepted")
-        check("sjdbOverhang" in p.stdout,
-              f"STAR index param mutation failure does not identify sjdbOverhang:\n{p.stdout[-1200:]}")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    print("  ok mutation: omitting --sjdbOverhang/--genomeSAindexNbases caught by genomeParameters validation")
+    """Star index guards: omitting either parameter flag, relaxing the read_len
+    bound, or restoring bash-octal read_len arithmetic must be caught."""
+    for label, flag in [("--sjdbOverhang", '--sjdbOverhang "$overhang" '),
+                        ("--genomeSAindexNbases", '--genomeSAindexNbases "$sa_nbases" ')]:
+        tmp, root = mutated_clone()
+        try:
+            mutate_text(root / "main.oxoflow", flag, "")
+            p = _star_target_run(root)
+            check(p.returncode != 0, f"mutation removing {label} was accepted")
+            check(label.lstrip("-") in p.stdout,
+                  f"STAR index param mutation failure does not identify {label}:\n{p.stdout[-1200:]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: omitting --sjdbOverhang or --genomeSAindexNbases individually caught by genomeParameters validation")
 
     tmp, root = mutated_clone()
     try:
@@ -244,6 +245,30 @@ def test_mutation_star_index_params():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("  ok mutation: relaxing read_len>=2 guard lets invalid overhang through (caught)")
+
+    tmp, root = mutated_clone()
+    try:
+        old_guard = '''case "$read_len" in
+    ''|*[!0-9]*) echo "star_index_dir: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "star_index_dir: read_len must be >= 2 for STAR --sjdbOverhang: $read_len" >&2; exit 1 ;;
+    0*) echo "star_index_dir: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
+esac
+read_len=$((10#$read_len))
+'''
+        new_guard = '''case "$read_len" in
+    ''|*[!0-9]*) echo "star_index_dir: invalid read_len '$read_len' (expected integer >= 2)" >&2; exit 1 ;;
+esac
+'''
+        mutate_text(root / "main.oxoflow", old_guard, new_guard)
+        p = _star_target_run(root, ["--arg", "read_len=075"])
+        check(p.returncode == 0,
+              f"octal-regression mutant read_len=075 unexpectedly failed:\n{p.stdout[-1200:]}")
+        sentinel = (root / "test/fixtures/reference/STAR_index/genomeParameters.txt").read_text()
+        check("sjdbOverhang 60\n" in sentinel,
+              f"octal-regression mutant did not reproduce sjdbOverhang 60: {sentinel!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: removing leading-zero guard + base-10 normalization reproduces octal sjdbOverhang 60 (caught)")
 
 
 def _run_lock_audit(root):

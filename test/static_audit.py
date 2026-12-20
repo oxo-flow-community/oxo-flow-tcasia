@@ -229,11 +229,27 @@ def main():
         build = ref.get("build", "")
         for needle in ('--sjdbOverhang "$overhang"', '--genomeSAindexNbases "$sa_nbases"',
                        'overhang=$((read_len - 1))', 'read_len must be >= 2',
+                       'read_len=$((10#$read_len))', 'has leading zeros',
                        'genomeParameters.txt'):
             if needle not in build:
                 errors.append(f"star_index_dir builder missing {needle!r}")
         if "read_len" not in build or "{config.read_len}" not in build:
             errors.append("star_index_dir builder does not consume config.read_len")
+
+    # Base-10 numeric parsing sweep: no bash octal arithmetic on config values.
+    shells_by_name = dict(mod_shells + main_shells)
+    for name, needles in [
+        ("modules/alignment.oxoflow:star_align",
+         ["10#$limit_cfg", "leading zeros are not allowed"]),
+        ("modules/as_calling.oxoflow:rmats_run",
+         ["10#$read_len", "has leading zeros"]),
+        ("modules/as_calling.oxoflow:majiq_create_ini",
+         ["10#$read_len", "has leading zeros"]),
+    ]:
+        sh = shells_by_name.get(name, "")
+        for needle in needles:
+            if needle not in sh:
+                errors.append(f"{name}: missing base-10 numeric guard {needle!r}")
 
     # Metadata rule count must match the modules.
     meta = (REPO / "metadata.json").read_text()

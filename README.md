@@ -75,7 +75,10 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
   (149 by default, 74 with the fixture override) and
   `--genomeSAindexNbases` is scaled from the FASTA length
   (`max(1, min(14, int(log2(genome_length)/2 - 1)))`); both values are
-  validated in the generated `genomeParameters.txt`.
+  validated in the generated `genomeParameters.txt`. `read_len` is a
+  canonical base-10 integer >= 2: leading zeros (`075`, `010`, `08`) and
+  non-integer/negative values are rejected fail-closed, and the same
+  validation runs in rMATS and MAJIQ consumers.
 - **Compute**: up to 10 threads per rule (STAR/rMATS); `star_align` and the
   STAR index builder declare 40G memory (human STAR index/alignment scale),
   other rules remain threads-only like upstream.
@@ -178,10 +181,13 @@ Deviations from upstream defaults, all recorded here:
   `--sjdbOverhang $((read_len - 1))` and computes
   `--genomeSAindexNbases` from the genome FASTA
   (`max(1, min(14, int(log2(length)/2 - 1)))`, so the 2500 bp fixture uses 4
-  instead of STAR's default 14). `read_len` must be an integer >= 2 (fail
-  closed before STAR), and both values are validated against the generated
-  `genomeParameters.txt`. This removes the default-100 overhang loss for
-  150 bp reads and the small-genome index failure.
+  instead of STAR's default 14). `read_len` must be a canonical base-10
+  integer >= 2: leading zeros are rejected fail-closed and all
+  arithmetic uses `10#` base-10 normalization, avoiding bash octal hazards
+  (`075`, `08`); rMATS and MAJIQ validate the same value. Both generated
+  parameters are validated against `genomeParameters.txt`. This removes the
+  default-100 overhang loss for 150 bp reads and the small-genome index
+  failure.
 - **Shell safety, strictness and rerun isolation**: upstream Snakemake
   quotes paths with `:q`; rule shells load every `{input}`/`{output}`/
   `{config.*}`/`{sample}`/`{log}` placeholder through a single-quoted
@@ -206,7 +212,8 @@ Deviations from upstream defaults, all recorded here:
   The port declares `memory = "40G"` for `star_align`, adds the config key
   `star_limit_bam_sort_ram` (default `0` = auto), and sizes the limit from
   the effective memory (`{effective_memory_mb}` — 40G declared, clamped to
-  the host); set it to a byte count to pin an exact value as upstream did.
+  the host); set it to a canonical base-10 byte count to pin an exact value
+  as upstream did (leading zeros are rejected before bash arithmetic).
   STAR temporary files use per-rule scratch via `--outTmpDir`.
 - **samtools sort buffer cap and scratch**: `sort_bam` runs
   `samtools sort -@ {effective_threads} -m 512M -T <scratch>/sort` instead
@@ -328,8 +335,9 @@ The suite has four layers, all offline:
   quoted-heredoc interpolation (and rejects engine-quoted `{source}` inside a
   quoted heredoc), rule stale clearing, `rm -rf` safety, comment-stripped
   config-knob wiring, container directives, STAR resource contract
-  (`star_align` and `star_index_dir` memory/threads) and STAR index parameter
-  wiring. `test/env_pin_audit.py` parses actual dependency entries from
+  (`star_align` and `star_index_dir` memory/threads), STAR index parameter
+  wiring, and base-10 numeric guards (`10#$read_len`/`10#$limit_cfg`,
+  leading-zero rejection). `test/env_pin_audit.py` parses actual dependency entries from
   `envs/upstream/*.yaml`, enforces exact `name=version` pins against an
   explicit expected map plus a genuine 2-component allowlist (`suppa=2.3`,
   `samtools=1.13`, `make=4.3`, `pip=24.0`), verifies commit-pinned git pip
@@ -347,8 +355,9 @@ The suite has four layers, all offline:
   asserts raw unquoted reference argv paths and valid sentinels/events, runs
   STAR index builds with default `read_len=150` (`--sjdbOverhang 149`,
   `--genomeSAindexNbases 4`) and fixture `read_len=75`
-  (`--sjdbOverhang 74`) checking `genomeParameters.txt`, rejects invalid
-  `read_len` values before STAR, runs
+  (`--sjdbOverhang 74`) checking `genomeParameters.txt`, rejects
+  zero-padded/non-canonical/invalid `read_len` (`075`, `010`, `08`, `0`,
+  `-1`, `abc`, `1`) before STAR, runs
   adversarial config paths (spaces, single quote, `$()`, `;`, `&`,
   parentheses) through references and all 17 rules, and injects 3 reference
   failures (missing sentinel / zero event files) to assert fail-closed
@@ -365,17 +374,20 @@ The suite has four layers, all offline:
   `strandness` values and explicit `featurecounts_strand` overrides, MAJIQ
   gating (`run_majiq` off/on), STAR explicit/auto BAM-sort RAM and the
   resource contract that declared `memory` feeds `{effective_memory_mb}`,
-  paths and sample IDs containing spaces, quotes,
-  `$()`, `;`, `&`, parentheses (no injected commands executed), and
-  `rmats_extra` token splitting/formatted SUPPA byte-equivalence.
+  zero-padded `star_limit_bam_sort_ram` rejection, rMATS/MAJIQ `read_len`
+  validation (`075`/`010`/`08`/`0`/`-1`/`abc`/`1`), paths and sample IDs
+  containing spaces, quotes, `$()`, `;`, `&`, parentheses (no injected
+  commands executed), and `rmats_extra` token splitting/formatted SUPPA
+  byte-equivalence.
 - **Mutation sensitivity**: `test/boundary_mutations.py` catches 12 mutation
-  groups (22 cases): strict mode, quoted interpolation, upstream perl regex,
+  groups (24 cases): strict mode, quoted interpolation, upstream perl regex,
   stale cleanup, strand mapping, output validation, `read_len` wiring,
   `{source}`-inside-heredoc reference regression (static audit + real engine
-  run), STAR memory resource contract, STAR index overhang/parameter and
-  `read_len` guard mutations, env-pin mutations removing `perl=5.32.1` or
-  weakening `python=3.8.20→3.8`, and 8 exact-closure mutations (conda/pip
-  deletion/addition, unpin, source hash, manifest, git commit).
+  run), STAR memory resource contract, STAR index overhang/SA-index flags
+  individually, `read_len` guard, and octal-regression mutations, env-pin
+  mutations removing `perl=5.32.1` or weakening `python=3.8.20→3.8`, and 8
+  exact-closure mutations (conda/pip deletion/addition, unpin, source hash,
+  manifest, git commit).
 
 Not executed by CI/local tests: real conda environment creation, real tool
 invocations on data, and an `oxo-flow run` with real conda envs. The engine

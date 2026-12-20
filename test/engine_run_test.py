@@ -334,7 +334,15 @@ def test_engine_star_index_read_len_override():
 
 
 def test_engine_star_index_invalid_read_len():
-    cases = [("read_len=1", "read_len"), ("read_len=abc", "read_len")]
+    cases = [
+        ("read_len=075", "leading zeros"),
+        ("read_len=010", "leading zeros"),
+        ("read_len=08", "leading zeros"),
+        ("read_len=0", "must be >= 2"),
+        ("read_len=-1", "invalid read_len"),
+        ("read_len=abc", "invalid read_len"),
+        ("read_len=1", "must be >= 2"),
+    ]
     for arg, needle in cases:
         tmp = tempfile.mkdtemp(prefix="oxo-tcasia-engine-starbad-")
         try:
@@ -342,7 +350,8 @@ def test_engine_star_index_invalid_read_len():
             p = run_engine(root, ["--samples", "first:1", "--arg", arg,
                                   "--target", "alignment::star_align_cohort_sample_01"])
             check(p.returncode != 0, f"{arg}: invalid read_len was accepted")
-            check(needle in p.stdout, f"{arg}: failure does not name read_len:\n{p.stdout[-1200:]}")
+            check("read_len" in p.stdout and needle in p.stdout,
+                  f"{arg}: failure lacks {needle!r}:\n{p.stdout[-1200:]}")
             calls = stub_calls(root)
             check(not [c for c in calls if c["tool"] == "STAR" and c["sub"] == "genomeGenerate"],
                   f"{arg}: STAR genomeGenerate ran despite invalid read_len: {calls}")
@@ -350,7 +359,7 @@ def test_engine_star_index_invalid_read_len():
                   f"{arg}: STAR index sentinel published despite invalid read_len")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-    print("  ok engine run: invalid read_len fails closed before STAR genomeGenerate")
+    print("  ok engine run: zero-padded/non-canonical/invalid read_len fails closed before STAR genomeGenerate")
 
 
 def main():

@@ -149,8 +149,11 @@ read_args <<'__OXO_TCASIA_ARGS__'
 __OXO_TCASIA_ARGS__
 need "$genome_fasta" "$star_dir" "$ref_gtf"
 case "$read_len" in
-    ''|*[!0-9]*) echo "star_index_dir: invalid read_len '$read_len' (expected integer >= 2)" >&2; exit 1 ;;
+    ''|*[!0-9]*) echo "star_index_dir: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "star_index_dir: read_len must be >= 2 for STAR --sjdbOverhang: $read_len" >&2; exit 1 ;;
+    0*) echo "star_index_dir: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
 esac
+read_len=$((10#$read_len))
 [ "$read_len" -ge 2 ] || { echo "star_index_dir: read_len must be >= 2 for STAR --sjdbOverhang: $read_len" >&2; exit 1; }
 overhang=$((read_len - 1))
 # STAR requires --genomeSAindexNbases scaled for small genomes:

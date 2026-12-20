@@ -154,6 +154,28 @@ def test_star_align():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # Numeric-config sweep: zero-padded star_limit_bam_sort_ram must fail closed
+    # instead of reaching bash arithmetic as octal.
+    for bad in ("075", "08"):
+        tmp = tempfile.mkdtemp(prefix="oxo-tcasia-star-ram-octal-")
+        try:
+            vroot = make_variant(tmp, [("star_limit_bam_sort_ram = 0",
+                                        f'star_limit_bam_sort_ram = "{bad}"')])
+            shells = render_shells("main.oxoflow", cwd=vroot)
+            (vroot / REF / "STAR_index").mkdir(parents=True, exist_ok=True)
+            write_file(vroot, in1, b"clean\n")
+            write_file(vroot, in2, b"clean\n")
+            make_workdir(vroot)
+            boundary_stubs.install_all_stubs(vroot / "stubs")
+            p = run_shell(sf(shells, "star_align", SAMPLE), vroot)
+            check(p.returncode != 0,
+                  f"zero-padded star_limit_bam_sort_ram={bad} was accepted")
+            check("star_limit_bam_sort_ram" in p.stderr,
+                  f"star_limit leading-zero failure lacks diagnostic for {bad}: {p.stderr[-400:]}")
+            check(not calls_for(vroot, "STAR"), f"STAR ran despite star_limit={bad}: {calls_for(vroot, 'STAR')}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 def test_sort_bam():
     in_bam = f"{ALIGNED}/{SAMPLE}/{SAMPLE}_Aligned.out.bam"

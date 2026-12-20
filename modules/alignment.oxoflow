@@ -115,8 +115,10 @@ __OXO_TCASIA_ARGS__
 need "$in_r1" "$in_r2" "$out_bam" "$log_file" "$star_index"
 case "$limit_cfg" in
     ''|*[!0-9]*) echo "star_align: invalid star_limit_bam_sort_ram: '$limit_cfg'" >&2; exit 1 ;;
+    0) lim=0 ;;
+    0*) echo "star_align: invalid star_limit_bam_sort_ram '$limit_cfg' (leading zeros are not allowed)" >&2; exit 1 ;;
+    *) lim=$((10#$limit_cfg)) ;;
 esac
-lim="$limit_cfg"
 if [ "$lim" -le 0 ]; then lim=$(( {effective_memory_mb} * 1000000 )); fi
 prefix="${out_bam%Aligned.out.bam}"
 [ "$prefix" != "$out_bam" ] || { echo "star_align: output must end with Aligned.out.bam: $out_bam" >&2; exit 1; }

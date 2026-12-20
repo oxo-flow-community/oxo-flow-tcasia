@@ -264,6 +264,13 @@ case "$strandness" in
     fr-firststrand|fr-secondstrand|fr-unstranded) ;;
     *) echo "rmats_run: invalid strandness '$strandness'" >&2; exit 1 ;;
 esac
+case "$read_len" in
+    ''|*[!0-9]*) echo "rmats_run: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "rmats_run: read_len must be >= 2: $read_len" >&2; exit 1 ;;
+    0*) echo "rmats_run: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
+esac
+read_len=$((10#$read_len))
+[ "$read_len" -ge 2 ] || { echo "rmats_run: read_len must be >= 2: $read_len" >&2; exit 1; }
 # --rerun idempotency: rMATS appends timestamped prep .rmats artifacts under
 # --tmp and its post step reads every .rmats file there; stale prep files from
 # an older readLength abort the post step. Clear this sample's tmp and output
@@ -337,6 +344,13 @@ case "$strandness" in
     fr-unstranded)   expected_majiq=none ;;
     *) echo "majiq_create_ini: invalid strandness '$strandness'" >&2; exit 1 ;;
 esac
+case "$read_len" in
+    ''|*[!0-9]*) echo "majiq_create_ini: invalid read_len '$read_len' (expected integer >= 2, no leading zeros)" >&2; exit 1 ;;
+    0) echo "majiq_create_ini: read_len must be >= 2: $read_len" >&2; exit 1 ;;
+    0*) echo "majiq_create_ini: read_len '$read_len' has leading zeros (use canonical decimal)" >&2; exit 1 ;;
+esac
+read_len=$((10#$read_len))
+[ "$read_len" -ge 2 ] || { echo "majiq_create_ini: read_len must be >= 2: $read_len" >&2; exit 1; }
 if [ "$majiq_strand" != "$expected_majiq" ]; then
     echo "majiq_create_ini: majiq_strandness '$majiq_strand' is inconsistent with strandness '$strandness' (expected '$expected_majiq')" >&2
     exit 1
