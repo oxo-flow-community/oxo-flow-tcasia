@@ -153,7 +153,11 @@ def test_all_rules_special_paths():
         check(vt[vt.index("-f") + 1] == f"{aso}/{s}/majiq/{s}.voila.tsv", f"voila -f: {vt}")
         sl = calls_for(root, "spladder")[0]["argv"]
         check(sl[sl.index("--bams") + 1] == sm_sort[-2], f"spladder --bams: {sl}")
-        check(sl[sl.index("--annotation") + 1] == sp["ref"], f"spladder annotation: {sl}")
+        ann = sl[sl.index("--annotation") + 1]
+        check(ann != sp["ref"], f"spladder annotation used shared reference path: {sl}")
+        check(ann.startswith(str(root / "tmp") + "/oxo-tcasia-spladder.")
+              and ann.endswith("/annotation/" + Path(sp["ref"]).name),
+              f"spladder annotation is not a scratch copy: {sl}")
         print("  ok all 17 rule shells executed with spaces/$()/quotes/;/& paths; no injection, exact argv")
         print("  ok special sample id (spaces + shell metacharacters) propagated through full chain")
 

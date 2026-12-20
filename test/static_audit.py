@@ -167,6 +167,13 @@ def main():
             errors.append(f"format_suppa_fields missing upstream regex token: {needle}")
     if "s/^\\|" in fmt or ".*?" in fmt:
         errors.append("format_suppa_fields still uses the non-upstream anchored/non-greedy regex")
+    spladder = dict(mod_shells + main_shells).get("modules/as_calling.oxoflow:spladder_run", "")
+    for tok in ('annotation_dir="$scratch/annotation"', 'cp -- "$ref_gtf" "$annotation"',
+                '--annotation "$annotation"'):
+        if tok not in spladder:
+            errors.append(f"spladder_run missing scratch annotation staging token: {tok!r}")
+    if '--annotation "$ref_gtf"' in spladder:
+        errors.append("spladder_run passes shared reference annotation path directly")
 
     # Container sweep: recursively scan parsed workflow TOML structures for
     # container directives, collect conda env references, and scan env spec
