@@ -472,6 +472,8 @@ if not bam or not os.path.isfile(bam) or not ann or not os.path.isfile(ann):
     sys.stderr.write("spladder stub: missing bams/annotation %r %r\n" % (bam, ann)); sys.exit(2)
 if not out or not os.path.isdir(out):
     sys.stderr.write("spladder stub: outdir missing %r\n" % out); sys.exit(2)
+with open(ann + ".pickle", "w") as fh:
+    fh.write("FRESH-ANNOTATION-PICKLE\n")
 with open(os.path.join(out, "spladder_events.tsv"), "w") as fh:
     fh.write("event_id\tpsi\nSE1\t0.5\n")
 sys.exit(0)

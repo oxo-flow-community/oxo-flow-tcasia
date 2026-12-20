@@ -99,6 +99,30 @@ def test_mutation_stale_cleanup():
     print("  ok mutation: removing SplAdder stale cleanup leaves stale pickle (caught)")
 
 
+def test_mutation_spladder_annotation_staging():
+    stale_rel = "test/fixtures/reference/genes.gtf.pickle"
+    with workspace() as root:
+        stale = root / stale_rel
+        stale.write_text("STALE-ANNOTATION-PICKLE\n")
+        p = run_shell(shell_for(default_shells(), "spladder_run", SAMPLE), root)
+        check(p.returncode == 0, f"baseline spladder failed: {p.stderr[-400:]}")
+        argv = calls_for(root, "spladder")[0]["argv"]
+        ann = argv[argv.index("--annotation") + 1]
+        check(ann != "test/fixtures/reference/genes.gtf" and ann.startswith(str(root / "tmp") + "/oxo-tcasia-spladder."),
+              f"baseline spladder did not stage annotation in scratch: {argv}")
+        check(stale.read_text() == "STALE-ANNOTATION-PICKLE\n",
+              "baseline spladder modified/shared annotation pickle")
+    with variant_workspace([], [("modules/as_calling.oxoflow", "spladder_run",
+                                 '--annotation "$annotation"', '--annotation "$ref_gtf"')]) as (root, shells):
+        stale = root / stale_rel
+        stale.write_text("STALE-ANNOTATION-PICKLE\n")
+        p = run_shell(shell_for(shells, "spladder_run", SAMPLE), root)
+        check(p.returncode == 0, f"mutant spladder failed unexpectedly: {p.stderr[-400:]}")
+        check(stale.read_text() != "STALE-ANNOTATION-PICKLE\n",
+              "passing shared annotation path directly was not observable (stale pickle unchanged)")
+    print("  ok mutation: bypassing scratch annotation staging overwrites shared pickle (caught)")
+
+
 def test_mutation_featurecounts_strand():
     with variant_workspace([], [("modules/alignment.oxoflow", "featurecounts",
                                  "fr-firststrand)  auto_strand=2 ;;",
@@ -342,6 +366,7 @@ def main():
         test_mutation_unquoted_placeholder_static,
         test_mutation_format_regex,
         test_mutation_stale_cleanup,
+        test_mutation_spladder_annotation_staging,
         test_mutation_featurecounts_strand,
         test_mutation_output_validation,
         test_mutation_read_len_knob,

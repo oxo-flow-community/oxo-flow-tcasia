@@ -291,7 +291,11 @@ Deviations from upstream defaults, all recorded here:
   older `read_len` aborts the post step); `spladder_run` and
   `voila_modulize` clear their dedicated per-sample output dirs (SplAdder
   silently reuses existing pickles; Voila exits 1 if the dir already
-  contains TSVs); `majiq_psi` clears stale PSI outputs; `salmon_quant`
+  contains TSVs); `spladder_run` also copies the reference GTF into per-rule
+  scratch before invoking SplAdder, because SplAdder writes/reuses
+  `<annotation>.pickle` beside the annotation path (shared references are
+  never modified and stale cross-env pickles are ignored);
+  `majiq_psi` clears stale PSI outputs; `salmon_quant`
   clears stale `quant.sf` and its `aux_info`/`logs` state; `star_align`
   clears its sample prefix files and uses fresh `--outTmpDir` scratch.
   Cleanup targets are sample-scoped and guarded against empty/root/home.

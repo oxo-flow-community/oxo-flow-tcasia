@@ -624,9 +624,20 @@ mkdir -p -- "$(dirname -- "$out_dir")" "$(dirname -- "$log_file")"
 # reused. Clear this sample's dedicated outdir first, then create it fresh.
 safe_rm_rf "$out_dir"
 mkdir -p -- "$out_dir"
+# SplAdder writes <annotation>.pickle beside the annotation path and reuses
+# it whenever present (a stale pickle from another env/numpy version then
+# breaks or silently changes annotation parsing). Stage a private annotation
+# copy in scratch so the shared reference tree is never modified or read for
+# a stale pickle; the scratch copy and its generated pickle are cleaned up on
+# exit.
+annotation_dir="$scratch/annotation"
+mkdir -p -- "$annotation_dir"
+annotation="$annotation_dir/$(basename -- "$ref_gtf")"
+cp -- "$ref_gtf" "$annotation"
+[ -s "$annotation" ] || { echo "spladder_run: missing or empty annotation: $ref_gtf" >&2; exit 1; }
 spladder build \
     --bams "$in_bam" \
-    --annotation "$ref_gtf" \
+    --annotation "$annotation" \
     --outdir "$out_dir" \
     --parallel {threads} \
     --merge-strat "$merge_strategy" \

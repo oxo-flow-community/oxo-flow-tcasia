@@ -293,23 +293,34 @@ def test_voila_tsv():
 def test_spladder_run():
     P = _paths()
     stale_rels = [f"{P['spladder']}/old.pickle"]
-    expected = [
-        "build", "--bams", P["bam"], "--annotation", P["gtf"],
-        "--outdir", P["spladder"], "--parallel", "8",
-        "--merge-strat", "single",
-        "--event-types", "exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_exons",
-        "--confidence", "3", "-v",
-    ]
+    stale_annotation = f"{P['gtf']}.pickle"
     with workspace() as root:
         stale = mark_stale(root, stale_rels, b"STALE\n")
+        root_ann = root / stale_annotation
+        root_ann.write_text("STALE-ANNOTATION-PICKLE\n")
         p = run_rule(root, "spladder_run", sup.absent_env(stale))
         check(p.returncode == 0, f"spladder_run failed: {p.stderr[-800:]}")
         calls = calls_for(root, "spladder")
         check(len(calls) == 1, f"spladder calls: {calls}")
-        check(calls[0]["argv"] == expected, f"spladder argv mismatch: {calls[0]['argv']}")
+        argv = calls[0]["argv"]
+        ann = argv[argv.index("--annotation") + 1]
+        check(ann != P["gtf"], f"spladder received shared reference annotation path: {argv}")
+        check(ann.startswith(str(root / "tmp") + "/oxo-tcasia-spladder.")
+              and ann.endswith("/annotation/" + Path(P["gtf"]).name),
+              f"spladder annotation is not a scratch copy: {argv}")
+        expected = [
+            "build", "--bams", P["bam"], "--annotation", ann,
+            "--outdir", P["spladder"], "--parallel", "8",
+            "--merge-strat", "single",
+            "--event-types", "exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_exons",
+            "--confidence", "3", "-v",
+        ]
+        check(argv == expected, f"spladder argv mismatch: {argv}")
         check((root / P["spladder"] / "spladder_events.tsv").exists(), "spladder output missing")
         check("SE1\t0.5" in (root / P["spladder"] / "spladder_events.tsv").read_text(), "spladder numeric psi missing")
-        check(not (root / stale_rels[0]).exists(), "stale spladder pickle survived")
+        check(not (root / stale_rels[0]).exists(), "stale spladder output pickle survived")
+        check(root_ann.read_text() == "STALE-ANNOTATION-PICKLE\n",
+              "shared reference annotation pickle was modified by spladder_run")
         assert_clean_tmp(root)
         fail_and_skip("spladder_run", root, "spladder", stale_rels)
 
