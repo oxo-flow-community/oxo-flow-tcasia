@@ -80,7 +80,7 @@ done
 threads = 8
 
 [rules.environment]
-conda = "envs/fastp.yaml"
+conda = "envs/fastp.lock.yml"
 
 [[rules]]
 name = "star_align"
@@ -151,9 +151,10 @@ STAR --runThreadN {threads} \
 
 [rules.resources]
 threads = 10
+memory = "40G"
 
 [rules.environment]
-conda = "envs/ega.yaml"
+conda = "envs/ega.lock.yml"
 
 [[rules]]
 name = "sort_bam"
@@ -190,7 +191,7 @@ samtools sort -@ {effective_threads} -m 512M -T "$scratch/sort" -o "$out_bam" "$
 threads = 8
 
 [rules.environment]
-conda = "envs/samtools1.yaml"
+conda = "envs/samtools1.lock.yml"
 
 [[rules]]
 name = "index_bam"
@@ -225,7 +226,7 @@ samtools index -@ {threads} "$in_bam" "$out_bai" > "$log_file" 2>&1
 threads = 2
 
 [rules.environment]
-conda = "envs/samtools1.yaml"
+conda = "envs/samtools1.lock.yml"
 
 [[rules]]
 name = "featurecounts"
@@ -287,4 +288,4 @@ featureCounts -T {threads} -p -t exon -g gene_id -s "$fc_strand" \
 threads = 8
 
 [rules.environment]
-conda = "envs/subread.yaml"
+conda = "envs/subread.lock.yml"

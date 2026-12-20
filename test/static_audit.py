@@ -170,7 +170,8 @@ def main():
 
     # Container sweep: recursively scan parsed workflow TOML structures for
     # container directives, collect conda env references, and scan env spec
-    # non-comment lines; every env file must exist and be referenced.
+    # non-comment lines; every env layout must be source + runtime lock and
+    # every runtime lock must be referenced.
     referenced = set()
     container_keys = {"container", "docker", "singularity", "apptainer", "podman", "image"}
     def scan_obj(obj, where):
@@ -189,14 +190,50 @@ def main():
     scan_obj(main_data, "main.oxoflow")
     for m, d in zip(sorted((REPO / "modules").glob("*.oxoflow")), module_datas):
         scan_obj(d, m.name)
-    env_files = {f"envs/{p.name}" for p in (REPO / "envs").glob("*.yaml")}
-    if referenced != env_files:
-        errors.append(f"env reference mismatch: unused={sorted(env_files - referenced)} missing={sorted(referenced - env_files)}")
-    for p in [REPO / "main.oxoflow", *sorted((REPO / "modules").glob("*.oxoflow")), *sorted((REPO / "envs").glob("*.yaml"))]:
+    source_files = {f"envs/{p.name}" for p in (REPO / "envs/upstream").glob("*.yaml")}
+    lock_files = {f"envs/{p.name}" for p in (REPO / "envs").glob("*.lock.yml")}
+    if {f"envs/{Path(x).stem}.lock.yml" for x in source_files} != lock_files:
+        errors.append("envs/upstream sources and runtime envs/*.lock.yml locks do not pair one-to-one")
+    if list((REPO / "envs").glob("*.yaml")):
+        errors.append("top-level envs/*.yaml sources present; runtime must use envs/*.lock.yml")
+    if referenced != lock_files:
+        errors.append(f"env reference mismatch: unused={sorted(lock_files - referenced)} missing={sorted(referenced - lock_files)}")
+    env_files = lock_files
+    scan_paths = [REPO / "main.oxoflow", *sorted((REPO / "modules").glob("*.oxoflow")),
+                  *sorted((REPO / "envs/upstream").glob("*.yaml")), *sorted((REPO / "envs").glob("*.lock.yml"))]
+    for p in scan_paths:
         text = "\n".join(ln for ln in p.read_text().splitlines() if not ln.lstrip().startswith("#"))
         for pat in (r"docker://", r"singularity:", r"^\s*container\s*=", r"container_image"):
             if re.search(pat, text, re.M):
                 errors.append(f"{p.name}: residual container directive matching {pat!r}")
+
+    # STAR resource contract and auto-built index parameter wiring.
+    star_rule = None
+    for d in module_datas:
+        for r in d.get("rules", []):
+            if r.get("name") == "star_align":
+                star_rule = r
+    if star_rule is None:
+        errors.append("alignment::star_align rule not found for resource contract")
+    else:
+        res = star_rule.get("resources") or {}
+        if res.get("threads") != 10 or res.get("memory") != "40G":
+            errors.append(f"star_align resources must be threads=10 memory=40G, got {res!r}")
+    star_refs = [r for r in main_data.get("references", []) if r.get("name") == "star_index_dir"]
+    if len(star_refs) != 1:
+        errors.append("expected exactly one star_index_dir reference builder")
+    else:
+        ref = star_refs[0]
+        if ref.get("threads") != 8 or ref.get("memory") != "40G":
+            errors.append(f"star_index_dir builder resources must be threads=8 memory=40G, got threads={ref.get('threads')!r} memory={ref.get('memory')!r}")
+        build = ref.get("build", "")
+        for needle in ('--sjdbOverhang "$overhang"', '--genomeSAindexNbases "$sa_nbases"',
+                       'overhang=$((read_len - 1))', 'read_len must be >= 2',
+                       'genomeParameters.txt'):
+            if needle not in build:
+                errors.append(f"star_index_dir builder missing {needle!r}")
+        if "read_len" not in build or "{config.read_len}" not in build:
+            errors.append("star_index_dir builder does not consume config.read_len")
 
     # Metadata rule count must match the modules.
     meta = (REPO / "metadata.json").read_text()

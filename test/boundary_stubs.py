@@ -99,8 +99,11 @@ if sub == "genomeGenerate":
     for label, p in (("--genomeFastaFiles", gf), ("--sjdbGTFfile", gtf)):
         if not p or not os.path.isfile(p):
             sys.stderr.write("STAR stub: missing %s %r\n" % (label, p)); sys.exit(2)
+    overhang = (opts.get("--sjdbOverhang") or ["100"])[0]
+    sa_index = (opts.get("--genomeSAindexNbases") or ["14"])[0]
     with open(os.path.join(gd, "genomeParameters.txt"), "w") as fh:
-        fh.write("versionGenome 2.7.7a\nsjdbGTFfile %s\n" % gtf)
+        fh.write("versionGenome 2.7.7a\nsjdbGTFfile %s\nsjdbOverhang %s\ngenomeSAindexNbases %s\n"
+                 % (gtf, overhang, sa_index))
     sys.exit(0)
 prefix = (opts.get("--outFileNamePrefix") or [None])[0]
 reads = opts.get("--readFilesIn") or []

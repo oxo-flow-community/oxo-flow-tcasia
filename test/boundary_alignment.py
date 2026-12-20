@@ -113,7 +113,10 @@ def test_star_align():
         fail_and_skip("star_align", root, "STAR:align", stale_rels)
 
     # Explicit star_limit_bam_sort_ram pins the exact byte limit.
-    from audit_testlib import make_variant, render_shells, shell_for as sf, make_workdir, write_file
+    from audit_testlib import (
+        make_variant, mutate_text, render_shells, shell_for as sf,
+        make_workdir, write_file,
+    )
     import shutil, tempfile, boundary_stubs
     tmp = tempfile.mkdtemp(prefix="oxo-tcasia-star-ram-")
     try:
@@ -128,6 +131,26 @@ def test_star_align():
         check(p.returncode == 0, f"star limit variant failed: {p.stderr[-500:]}")
         opts = parse_star(calls_for(vroot, "STAR")[0]["argv"])
         check(opts.get("--limitBAMsortRAM") == ["1234567"], f"explicit limit not honored: {opts.get('--limitBAMsortRAM')}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # Resource contract: the declared STAR memory feeds the auto BAM-sort limit.
+    tmp = tempfile.mkdtemp(prefix="oxo-tcasia-star-mem-")
+    try:
+        vroot = make_variant(tmp, [])
+        mutate_text(vroot / "modules/alignment.oxoflow",
+                    'threads = 10\nmemory = "40G"', 'threads = 10\nmemory = "2048M"')
+        shells = render_shells("main.oxoflow", cwd=vroot)
+        (vroot / REF / "STAR_index").mkdir(parents=True, exist_ok=True)
+        write_file(vroot, in1, b"clean\n")
+        write_file(vroot, in2, b"clean\n")
+        make_workdir(vroot)
+        boundary_stubs.install_all_stubs(vroot / "stubs")
+        p = run_shell(sf(shells, "star_align", SAMPLE), vroot)
+        check(p.returncode == 0, f"star memory resource variant failed: {p.stderr[-500:]}")
+        opts = parse_star(calls_for(vroot, "STAR")[0]["argv"])
+        check(opts.get("--limitBAMsortRAM") == ["2048000000"],
+              f"declared STAR memory did not feed auto limitBAMsortRAM: {opts.get('--limitBAMsortRAM')}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

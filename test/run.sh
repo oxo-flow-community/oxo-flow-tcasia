@@ -77,6 +77,8 @@ for key in genome_fasta transcripts_fasta suppa2_events_prefix; do
 done
 [ "$(grep -c '{config.read_len}' modules/as_calling.oxoflow)" -ge 2 ] || fail "rMATS and MAJIQ must both consume config.read_len"
 [ "$(grep -cF -- '--readLength "$read_len"' modules/as_calling.oxoflow)" -ge 1 ] || fail "rmats_run must pass --readLength from the captured read_len"
+[ "$(grep -cF -- '{config.read_len}' main.oxoflow)" -ge 1 ] || fail "star_index_dir builder must consume config.read_len"
+grep -qF -- '--sjdbOverhang "$overhang"' main.oxoflow || fail "star_index_dir builder must pass --sjdbOverhang"
 
 # featureCounts strand: default is empty = auto-derived from strandness.
 fc_strand=$(cfg_value featurecounts_strand)
@@ -87,9 +89,9 @@ grep -qF 'auto_strand=0' modules/alignment.oxoflow || fail "featurecounts must d
 grep -qF -- '-s "$fc_strand"' modules/alignment.oxoflow || fail "featurecounts must pass captured -s value"
 
 # Git pip dependencies must be pinned to full commit SHAs, not mutable tags.
-grep -qE 'git\+https://github\.com/OncoHarmony-Network/majiq_academic@[0-9a-f]{40}[[:space:]]*$' envs/MAJIQ.yaml || fail "envs/MAJIQ.yaml must pin majiq_academic to a full commit SHA"
-grep -qE 'git\+https://github\.com/ratschlab/spladder@[0-9a-f]{40}[[:space:]]*$' envs/spladder.yaml || fail "envs/spladder.yaml must pin spladder to a full commit SHA"
-if grep -RnE 'git\+https://[^[:space:]]+@(v[0-9]|main|master|dev)([[:space:]]|$)' envs/*.yaml >/dev/null; then
+grep -qE 'git\+https://github\.com/OncoHarmony-Network/majiq_academic@[0-9a-f]{40}[[:space:]]*$' envs/upstream/MAJIQ.yaml || fail "envs/upstream/MAJIQ.yaml must pin majiq_academic to a full commit SHA"
+grep -qE 'git\+https://github\.com/ratschlab/spladder@[0-9a-f]{40}[[:space:]]*$' envs/upstream/spladder.yaml || fail "envs/upstream/spladder.yaml must pin spladder to a full commit SHA"
+if grep -RnE 'git\+https://[^[:space:]]+@(v[0-9]|main|master|dev)([[:space:]]|$)' envs/upstream/*.yaml >/dev/null; then
   fail "mutable git tag/branch found in envs pip requirements"
 fi
 
@@ -98,6 +100,9 @@ python3 -B test/static_audit.py
 
 echo "==> env-pin audit"
 python3 -B test/env_pin_audit.py
+
+echo "==> exact env closure audit"
+python3 -B test/check_env_locks.py .
 
 echo "==> validate"
 "$OXO" validate main.oxoflow

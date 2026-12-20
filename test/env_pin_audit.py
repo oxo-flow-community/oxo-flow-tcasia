@@ -19,52 +19,51 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-ALLOWED_CHANNELS = {"conda-forge", "bioconda"}
+ALLOWED_CHANNELS = ["conda-forge", "bioconda", "nodefaults"]
 DEP_RE = re.compile(r"^(?:([A-Za-z0-9_.-]+)::)?([A-Za-z0-9_.+-]+)=([0-9][0-9A-Za-z.+_-]*)$")
 THREE_COMPONENT = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z]*$")
 TWO_COMPONENT = re.compile(r"^[0-9]+\.[0-9]+$")
 GIT_COMMIT = re.compile(r"^git\+https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 EXPECTED_CONDA = {
-    "envs/ega.yaml": {"star": "2.7.7a", "samtools": "1.13", "python": "3.8.12"},
-    "envs/fastp.yaml": {"fastp": "0.23.4"},
-    "envs/MAJIQ.yaml": {"python": "3.10.14", "htslib": "1.19.1", "numpy": "1.26.4",
+    "envs/upstream/ega.yaml": {"star": "2.7.7a", "samtools": "1.13", "python": "3.8.12"},
+    "envs/upstream/fastp.yaml": {"fastp": "0.23.4"},
+    "envs/upstream/MAJIQ.yaml": {"python": "3.10.14", "htslib": "1.19.1", "numpy": "1.26.4",
                         "setuptools": "75.8.2", "pip": "24.0"},
-    "envs/rmats.yaml": {"rmats": "4.3.0", "python": "3.10.14", "numpy": "1.26.4"},
-    "envs/samtools1.yaml": {"samtools": "1.15"},
-    "envs/spladder.yaml": {"python": "3.10.14", "pip": "24.0", "make": "4.3",
+    "envs/upstream/rmats.yaml": {"rmats": "4.3.0", "python": "3.10.14", "numpy": "1.26.4"},
+    "envs/upstream/samtools1.yaml": {"samtools": "1.15.1"},
+    "envs/upstream/spladder.yaml": {"python": "3.10.14", "pip": "24.0", "make": "4.3",
                            "gxx_linux-64": "11.4.0"},
-    "envs/subread.yaml": {"subread": "2.0.1"},
-    "envs/SUPPA2.yaml": {"python": "3.8.20", "salmon": "1.10.3", "suppa": "2.3",
+    "envs/upstream/subread.yaml": {"subread": "2.0.1"},
+    "envs/upstream/SUPPA2.yaml": {"python": "3.8.20", "salmon": "1.10.3", "suppa": "2.3",
                          "perl": "5.32.1"},
 }
 # Genuine upstream package versions with two numeric components. Any other
 # 2-component pin is rejected as a fuzzy series pin.
 TWO_COMPONENT_VERSIONS = {
-    ("envs/ega.yaml", "samtools", "1.13"),
-    ("envs/MAJIQ.yaml", "pip", "24.0"),
-    ("envs/samtools1.yaml", "samtools", "1.15"),
-    ("envs/spladder.yaml", "make", "4.3"),
-    ("envs/spladder.yaml", "pip", "24.0"),
-    ("envs/SUPPA2.yaml", "suppa", "2.3"),
+    ("envs/upstream/ega.yaml", "samtools", "1.13"),
+    ("envs/upstream/MAJIQ.yaml", "pip", "24.0"),
+    ("envs/upstream/spladder.yaml", "make", "4.3"),
+    ("envs/upstream/spladder.yaml", "pip", "24.0"),
+    ("envs/upstream/SUPPA2.yaml", "suppa", "2.3"),
 }
 EXPECTED_PIP = {
-    "envs/MAJIQ.yaml": ["git+https://github.com/OncoHarmony-Network/majiq_academic@7612a7f481c648baba7468db6c275a49826319e5"],
-    "envs/spladder.yaml": ["git+https://github.com/ratschlab/spladder@65ceec839b9ff0cf96703c1605ee43667662f410"],
+    "envs/upstream/MAJIQ.yaml": ["git+https://github.com/OncoHarmony-Network/majiq_academic@7612a7f481c648baba7468db6c275a49826319e5"],
+    "envs/upstream/spladder.yaml": ["git+https://github.com/ratschlab/spladder@65ceec839b9ff0cf96703c1605ee43667662f410"],
 }
 REQUIRED_CONDA_PACKAGES = {
-    "envs/ega.yaml": ["star"],
-    "envs/fastp.yaml": ["fastp"],
-    "envs/samtools1.yaml": ["samtools"],
-    "envs/subread.yaml": ["subread"],
-    "envs/SUPPA2.yaml": ["python", "salmon", "suppa", "perl"],
-    "envs/rmats.yaml": ["rmats"],
-    "envs/MAJIQ.yaml": ["python"],
-    "envs/spladder.yaml": ["python"],
+    "envs/upstream/ega.yaml": ["star"],
+    "envs/upstream/fastp.yaml": ["fastp"],
+    "envs/upstream/samtools1.yaml": ["samtools"],
+    "envs/upstream/subread.yaml": ["subread"],
+    "envs/upstream/SUPPA2.yaml": ["python", "salmon", "suppa", "perl"],
+    "envs/upstream/rmats.yaml": ["rmats"],
+    "envs/upstream/MAJIQ.yaml": ["python"],
+    "envs/upstream/spladder.yaml": ["python"],
 }
 REQUIRED_GIT_REPOS = {
-    "envs/MAJIQ.yaml": "OncoHarmony-Network/majiq_academic",
-    "envs/spladder.yaml": "ratschlab/spladder",
+    "envs/upstream/MAJIQ.yaml": "OncoHarmony-Network/majiq_academic",
+    "envs/upstream/spladder.yaml": "ratschlab/spladder",
 }
 
 
@@ -131,22 +130,28 @@ def parse_env(path):
 def audit(root=REPO):
     root = Path(root)
     errors = []
-    env_files = sorted((root / "envs").glob("*.yaml"))
+    source_dir = root / "envs/upstream"
+    env_files = sorted(source_dir.glob("*.yaml"))
     if not env_files:
-        return ["no envs/*.yaml files found"]
+        return ["no envs/upstream/*.yaml source specs found"]
+    if list((root / "envs").glob("*.yaml")):
+        errors.append("top-level envs/*.yaml sources found; runtime must reference envs/*.lock.yml")
     referenced = set()
     for f in [root / "main.oxoflow", *sorted((root / "modules").glob("*.oxoflow"))]:
         for m in re.finditer(r'conda\s*=\s*"([^"]+)"', f.read_text()):
             referenced.add(m.group(1))
-    env_set = {f"envs/{p.name}" for p in env_files}
-    if referenced != env_set:
-        errors.append(f"env reference mismatch: unused={sorted(env_set - referenced)} missing={sorted(referenced - env_set)}")
+    expected_locks = {f"envs/{p.stem}.lock.yml" for p in env_files}
+    actual_locks = {f"envs/{p.name}" for p in (root / "envs").glob("*.lock.yml")}
+    if actual_locks != expected_locks:
+        errors.append(f"lockfile set mismatch: missing={sorted(expected_locks - actual_locks)} extra={sorted(actual_locks - expected_locks)}")
+    if referenced != expected_locks:
+        errors.append(f"env reference mismatch: unused={sorted(expected_locks - referenced)} missing={sorted(referenced - expected_locks)}")
 
     total = 0
     two_comp = []
     git_count = 0
     for path in env_files:
-        rel = f"envs/{path.name}"
+        rel = f"envs/upstream/{path.name}"
         try:
             name, channels, conda_deps, pip_deps = parse_env(path)
         except AuditError as e:
@@ -219,7 +224,8 @@ def main(argv=None):
         for e in errors:
             print("FAIL:", e)
         return 1
-    print(f"PASS env-pin audit: {len(list((REPO / 'envs').glob('*.yaml')))} specs, "
+    print(f"PASS env-pin audit: {len(list((REPO / 'envs/upstream').glob('*.yaml')))} source specs + "
+          f"{len(list((REPO / 'envs').glob('*.lock.yml')))} runtime lockfiles, "
           f"{total} direct conda deps (all single exact name=version pins matching explicit map; "
           f"{typo_two} genuine 2-component allowlisted: {', '.join(sorted(two_comp))}); "
           f"{git_count} git pip deps pinned to full 40-hex commits; "

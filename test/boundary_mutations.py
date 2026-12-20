@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Mutation / revert-sensitivity tests: each guard change must be caught."""
+import json
 import shutil
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_testlib import (
-    check, make_variant, mutate_text, run_shell, shell_for,
+    TestFailure, check, make_variant, mutate_text, run_shell, shell_for,
 )
 from boundary_support import (
     AS_OUT, FORMAT_FIXTURE, SAMPLE, calls_for, default_shells, mark_stale,
@@ -173,8 +174,8 @@ def test_env_pin_mutations():
     for name, old, new, needle in cases:
         tmp, root = mutated_clone()
         try:
-            mutate_text(root / "envs/SUPPA2.yaml", old, new)
-            check("perl" in (root / "envs/SUPPA2.yaml").read_text().lower(), "comment/name context missing")
+            mutate_text(root / "envs/upstream/SUPPA2.yaml", old, new)
+            check("perl" in (root / "envs/upstream/SUPPA2.yaml").read_text().lower(), "comment/name context missing")
             p = subprocess.run([sys.executable, "-B", str(root / "test/env_pin_audit.py")],
                                cwd=str(root), stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, timeout=60)
@@ -183,6 +184,131 @@ def test_env_pin_mutations():
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     print("  ok mutation: env-pin audit catches perl-pin removal and python 3.8.20->3.8 weakening (B2)")
+
+
+def _star_target_run(root, extra_args=()):
+    from engine_run_test import run_engine, strip_envs
+    strip_envs(root)
+    (root / "tmp").mkdir(exist_ok=True)
+    for mate in ("1", "2"):
+        p = root / f"results/alignment/clean_fastq/sample_01_{mate}.clean.fastq.gz"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"clean\n")
+    return run_engine(root, ["--samples", "first:1", "--target",
+                             "alignment::star_align_cohort_sample_01"] + list(extra_args))
+
+
+def test_mutation_star_memory_contract():
+    """Removing STAR memory declarations must fail the static resource contract."""
+    for rel, old, new, needle in [
+        ("modules/alignment.oxoflow", 'threads = 10\nmemory = "40G"',
+         "threads = 10", "star_align resources"),
+        ("main.oxoflow", 'threads = 8\nmemory = "40G"',
+         'threads = 8\nmemory = "16G"', "star_index_dir builder resources"),
+    ]:
+        tmp, root = mutated_clone()
+        try:
+            mutate_text(root / rel, old, new)
+            p = run_static_audit(root)
+            check(p.returncode != 0, f"static audit did not catch STAR memory mutation in {rel}")
+            check(needle in p.stdout,
+                  f"STAR memory mutation failure lacks {needle!r}: {p.stdout[-500:]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: STAR memory resource contract catches star_align and star_index_dir regressions")
+
+
+def test_mutation_star_index_params():
+    """Star index guards: omitting --sjdbOverhang or relaxing read_len validation
+    must be caught by the engine tests (old behavior fails)."""
+    tmp, root = mutated_clone()
+    try:
+        mutate_text(root / "main.oxoflow",
+                    '--sjdbOverhang "$overhang" --genomeSAindexNbases "$sa_nbases" ', "")
+        p = _star_target_run(root)
+        check(p.returncode != 0, "mutation removing STAR index parameter flags was accepted")
+        check("sjdbOverhang" in p.stdout,
+              f"STAR index param mutation failure does not identify sjdbOverhang:\n{p.stdout[-1200:]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: omitting --sjdbOverhang/--genomeSAindexNbases caught by genomeParameters validation")
+
+    tmp, root = mutated_clone()
+    try:
+        mutate_text(root / "main.oxoflow",
+                    '[ "$read_len" -ge 2 ] || { echo "star_index_dir: read_len must be >= 2 for STAR --sjdbOverhang: $read_len" >&2; exit 1; }',
+                    "true")
+        p = _star_target_run(root, ["--arg", "read_len=1"])
+        check(p.returncode == 0,
+              f"mutant read_len validation unexpectedly failed:\n{p.stdout[-1200:]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ok mutation: relaxing read_len>=2 guard lets invalid overhang through (caught)")
+
+
+def _run_lock_audit(root):
+    return subprocess.run(
+        [sys.executable, "-B", str(Path(root) / "test/check_env_locks.py"), str(root)],
+        cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, timeout=120)
+
+
+def test_env_lock_mutations():
+    """Exact closure audit must catch conda/pip deletion, addition, unpinning,
+    source drift, manifest drift and git-commit drift."""
+    def first_line(path, prefix):
+        for line in path.read_text().splitlines():
+            if line.startswith(prefix):
+                return line
+        raise TestFailure(f"no line starting {prefix!r} in {path}")
+    checks = [
+        ("delete conda package", "envs/ega.lock.yml", "conda package set differs"),
+        ("append conda package", "envs/fastp.lock.yml", "conda package set differs"),
+        ("delete pip pin", "envs/MAJIQ.lock.yml", "pip package set differs"),
+        ("append pip pin", "envs/spladder.lock.yml", "pip package set differs"),
+        ("unpin pip pin", "envs/MAJIQ.lock.yml", "not exact name==version"),
+        ("source drift", "envs/upstream/SUPPA2.yaml", "source_sha256"),
+        ("manifest drift", "envs/closure-manifest.json", "conda package set differs"),
+        ("git commit drift", "envs/spladder.lock.yml", "pip git sources differ"),
+    ]
+    for name, rel, needle in checks:
+        tmp, root = mutated_clone()
+        try:
+            target = root / rel
+            text = target.read_text()
+            if name == "delete conda package":
+                line = first_line(target, "  - conda-forge::")
+                text = text.replace(line + "\n", "", 1)
+            elif name == "append conda package":
+                text = text.rstrip("\n") + "\n  - conda-forge::totally-unrelated-pkg=9.9=0\n"
+            elif name == "delete pip pin":
+                line = first_line(target, "      - click==")
+                text = text.replace(line + "\n", "", 1)
+            elif name == "append pip pin":
+                idx = text.rfind("      - git+https://")
+                check(idx > 0, "spladder lock has no git source line")
+                text = text[:idx] + "      - totally-unrelated-pkg==9.9\n" + text[idx:]
+            elif name == "unpin pip pin":
+                line = first_line(target, "      - click==")
+                text = text.replace(line, line.replace("==", ">="), 1)
+            elif name == "source drift":
+                text += "# tampered source\n"
+            elif name == "manifest drift":
+                data = json.loads(text)
+                data["envs"]["ega"]["conda_packages"].pop()
+                text = json.dumps(data, indent=2) + "\n"
+            elif name == "git commit drift":
+                old = "65ceec839b9ff0cf96703c1605ee43667662f410"
+                new = old[:-1] + ("0" if old[-1] != "0" else "1")
+                text = text.replace(old, new)
+            target.write_text(text)
+            p = _run_lock_audit(root)
+            check(p.returncode != 0, f"env-lock audit did not catch mutation: {name}")
+            check(needle in p.stdout,
+                  f"env-lock audit failure for {name} lacks {needle!r}: {p.stdout[-600:]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print(f"  ok env-lock mutations: {len(checks)} closure/lock/source/git drift cases caught")
 
 
 def main():
@@ -195,7 +321,10 @@ def main():
         test_mutation_output_validation,
         test_mutation_read_len_knob,
         test_mutation_reference_source_quoting,
+        test_mutation_star_memory_contract,
+        test_mutation_star_index_params,
         test_env_pin_mutations,
+        test_env_lock_mutations,
     ]
     for t in tests:
         t()

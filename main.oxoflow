@@ -135,6 +135,7 @@ read_args() {
     IFS= read -r genome_fasta
     IFS= read -r star_dir
     IFS= read -r ref_gtf
+    IFS= read -r read_len
 }
 # Use raw {config.*} paths (not the engine source placeholder): oxo-flow
 # v0.36.1 shell-quotes the source placeholder in reference builds, which
@@ -144,15 +145,55 @@ read_args <<'__OXO_TCASIA_ARGS__'
 {config.genome_fasta}
 {config.star_index_dir}
 {config.ref}
+{config.read_len}
 __OXO_TCASIA_ARGS__
 need "$genome_fasta" "$star_dir" "$ref_gtf"
+case "$read_len" in
+    ''|*[!0-9]*) echo "star_index_dir: invalid read_len '$read_len' (expected integer >= 2)" >&2; exit 1 ;;
+esac
+[ "$read_len" -ge 2 ] || { echo "star_index_dir: read_len must be >= 2 for STAR --sjdbOverhang: $read_len" >&2; exit 1; }
+overhang=$((read_len - 1))
+# STAR requires --genomeSAindexNbases scaled for small genomes:
+# min(14, log2(genome_length)/2 - 1), clamped to >= 1. Compute it from the
+# FASTA used for the index so tiny genomes (the fixture kit) build too.
+sa_nbases=$(python - "$genome_fasta" <<'__OXO_TCASIA_PY__'
+import math
+import sys
+length = 0
+with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        if not line.startswith(">"):
+            length += len("".join(line.split()))
+if length <= 0:
+    raise SystemExit("star_index_dir: genome FASTA has no sequence")
+print(max(1, min(14, int(math.log2(length) / 2 - 1))))
+__OXO_TCASIA_PY__
+) || { echo "star_index_dir: could not compute --genomeSAindexNbases from genome FASTA: $genome_fasta" >&2; exit 1; }
+case "$sa_nbases" in
+    ''|*[!0-9]*) echo "star_index_dir: invalid --genomeSAindexNbases '$sa_nbases'" >&2; exit 1 ;;
+esac
 parent=$(dirname -- "$star_dir")
 mkdir -p -- "$parent"
 scratch=$(mktemp -d -- "${parent}/.oxo-tcasia-star-index.XXXXXX")
 trap 'rc=$?; rm -rf -- "$scratch"; exit "$rc"' EXIT
 mkdir -p -- "$scratch/index"
-STAR --runMode genomeGenerate --genomeDir "$scratch/index" --genomeFastaFiles "$genome_fasta" --sjdbGTFfile "$ref_gtf" --runThreadN 8
+STAR --runMode genomeGenerate --genomeDir "$scratch/index" --genomeFastaFiles "$genome_fasta" --sjdbGTFfile "$ref_gtf" --sjdbOverhang "$overhang" --genomeSAindexNbases "$sa_nbases" --runThreadN 8
 [ -s "$scratch/index/genomeParameters.txt" ] || { echo "star_index_dir: STAR did not produce genomeParameters.txt" >&2; exit 1; }
+python - "$scratch/index/genomeParameters.txt" "$overhang" "$sa_nbases" <<'__OXO_TCASIA_STAR_PARAMS__'
+import sys
+path = sys.argv[1]
+want = [("sjdbOverhang", sys.argv[2]), ("genomeSAindexNbases", sys.argv[3])]
+params = {}
+with open(path, encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        parts = line.split()
+        if len(parts) >= 2:
+            params[parts[0]] = parts[1]
+for key, expected in want:
+    actual = params.get(key)
+    if actual != expected:
+        raise SystemExit("star_index_dir: genomeParameters.txt " + key + "=" + repr(actual) + ", expected " + repr(expected))
+__OXO_TCASIA_STAR_PARAMS__
 backup=""
 if [ -e "$star_dir" ]; then
     mv -- "$star_dir" "$scratch/old_index"
@@ -166,10 +207,10 @@ fi
 [ -s "$star_dir/genomeParameters.txt" ] || { echo "star_index_dir: published index missing sentinel" >&2; exit 1; }
 """
 threads = 8
-memory = "16G"
+memory = "40G"
 
 [references.environment]
-conda = "envs/ega.yaml"
+conda = "envs/ega.lock.yml"
 
 [[references]]
 name = "salmon_index"
@@ -209,7 +250,7 @@ fi
 """
 
 [references.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 [[references]]
 name = "suppa2_events"
@@ -253,7 +294,7 @@ mv -f -- "$scratch/events.ioe" "$events_ioe"
 """
 
 [references.environment]
-conda = "envs/SUPPA2.yaml"
+conda = "envs/SUPPA2.lock.yml"
 
 [[sample_groups]]
 name = "cohort"
