@@ -53,7 +53,8 @@ aligned_dir = "results/alignment/aligned"          # upstream: 01 output_dir/ali
 # your own files/indexes: the [[references]] builders derive their
 # source/output/build paths from these keys, so do not edit them separately.
 # Pre-built indexes/events are reused when present; add --skip-ref-build to
-# skip reference checks entirely.
+# skip automatic reference/index building (assume pre-built; do not use it
+# when required indexes/events are missing).
 star_index_dir = "test/fixtures/reference/STAR_index"
 genome_fasta = "test/fixtures/reference/genome.fa"   # STAR genomeGenerate source
 ref = "test/fixtures/reference/genes.gtf"      # featureCounts / rMATS / SplAdder annotation (tiny synthetic; GRCh38 GTF for real runs)
