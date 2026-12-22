@@ -184,7 +184,7 @@ export TMPDIR="$scratch"
 mkdir -p -- "$(dirname -- "$out_bam")" "$(dirname -- "$log_file")"
 rm -f -- "$out_bam"
 # -T keeps samtools sort temp siblings in per-rule scratch (never shared cwd);
-# -m 512M caps per-thread buffers (live: default 768M/thread over-allocated).
+# -m 512M caps per-thread buffers (the default 768M/thread can over-allocate memory).
 samtools sort -@ {effective_threads} -m 512M -T "$scratch/sort" -o "$out_bam" "$in_bam" > "$log_file" 2>&1
 [ -s "$out_bam" ] || { echo "sort_bam: missing or empty sorted BAM: $out_bam" >&2; exit 1; }
 """

@@ -27,9 +27,11 @@ namespaced `alignment::*` / `as_calling::*`).
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow ≥ 0.14.0** (`{effective_threads}` / `{effective_memory_mb}`
-placeholders and `[references.environment]` are used by `main.oxoflow`).
-CI is pinned and validated on **v0.36.1**; release binary (recommended):
+Tested with **oxo-flow v0.36.1**, which is pinned (versioned asset + SHA-256)
+in CI and in the install command below. `{effective_threads}` /
+`{effective_memory_mb}` placeholders and `[references.environment]` require
+>= 0.14.0; older engines are not supported for the tested feature set.
+Release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -46,7 +48,14 @@ may lag behind releases; other platform binaries are on the releases page).
 
 ```bash
 git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
+cd oxo-flow-tcasia
 ```
+
+Run the commands from the repository root: the default reference paths
+(`test/fixtures/...`), `reads_dir`, and output directories (`results/...`)
+are relative to the working directory. To run from elsewhere, invoke the
+workflow by absolute path and pass absolute `reads_dir` / reference / output
+paths; `--workdir` (`-d`) selects the checkpoint directory.
 
 ### 3. Requirements
 
@@ -98,34 +107,112 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
 
 ## Usage
 
-```bash
-# 1. put paired reads at <reads_dir>/<sample>_1.fastq.gz / <sample>_2.fastq.gz
-#    and list samples in the [[sample_groups]] block of main.oxoflow
-#    (see test/fixtures/raw for the expected layout)
-# 2. edit the [config] reference and data paths in main.oxoflow
-#    (the [[references]] auto-build paths follow those config keys)
-# 3. preview the plan (shipped fixtures are 75 bp: add --arg read_len=75,
-#    or use the shipped flags with: $(cat test/fixtures/fixture.args))
-oxo-flow dry-run main.oxoflow
-# 4. run (conda envs are created on first use)
-oxo-flow run main.oxoflow -j 16
-```
-
-Fixture smoke test shipped with this repo (75 bp synthetic reads and
-`test/fixtures/reference/` kit):
+### Shipped fixture quickstart (75 bp synthetic reads)
 
 ```bash
+oxo-flow validate main.oxoflow
 oxo-flow dry-run main.oxoflow --arg read_len=75
+oxo-flow run main.oxoflow --arg read_len=75 -j 16
 ```
 
-Primary outputs:
+`test/fixtures/fixture.args` contains `--arg read_len=75` (the shipped FASTQs
+are 75 bp while `read_len` defaults to 150 for real PE150 data).
+
+### Running on your own data
+
+1. Put paired reads at `<reads_dir>/<sample>_1.fastq.gz` and
+   `<reads_dir>/<sample>_2.fastq.gz` for each sample.
+2. Edit `[[sample_groups]]` in `main.oxoflow` to list your sample IDs:
+
+   ```toml
+   [[sample_groups]]
+   name = "cohort"
+   samples = ["sample_01", "sample_02"]
+   ```
+
+3. Edit `[config]` reference and data paths (the `[[references]]` auto-build
+   blocks follow these keys — do not edit them separately): `reads_dir`,
+   `star_index_dir`, `genome_fasta`, `ref`, `gff`, `salmon_index`,
+   `transcripts_fasta`, `suppa2_events`, `suppa2_events_prefix`, `read_len`
+   (your read length, e.g. 150), and `strandness` (+ the derived
+   `salmon_library_type` / `majiq_strandness` keys if you change it). Set
+   `align_out_dir` / `as_out_dir` if you do not want results under
+   `results/`. For real data these should be GRCh38 + GENCODE v34 (or your
+   organism's matching reference); the shipped defaults are the tiny
+   synthetic fixture kit.
+4. Optional MAJIQ branch: obtain the MAJIQ academic license, set
+   `majiq_license`, and set `run_majiq = true`. It defaults to `false`, so a
+   fresh run uses rMATS, SUPPA2 and SplAdder without a license.
+5. Validate, preview and run (reference indexes/events are auto-built when
+   absent; scalar keys can also be overridden on the command line):
+
+   ```bash
+   oxo-flow validate main.oxoflow
+   oxo-flow dry-run main.oxoflow
+   oxo-flow run main.oxoflow -j 16
+   ```
+
+   For example, without editing paths:
+   `oxo-flow run main.oxoflow reads_dir=/data/fastq align_out_dir=/data/results/alignment as_out_dir=/data/results/as_calling -j 16`.
+
+### Configuration defaults and units
+
+| Key(s) | Default | Allowed values / effect |
+|---|---|---|
+| `strandness` | `fr-firststrand` | `fr-firststrand`, `fr-secondstrand`, `fr-unstranded`; library strandedness used by rMATS and to derive the other strand settings. |
+| `salmon_library_type`, `majiq_strandness` | `ISR`, `reverse` | Must match `strandness`: `fr-firststrand` -> `ISR` / `reverse`, `fr-secondstrand` -> `ISF` / `forward`, `fr-unstranded` -> `IU` / `none`. `salmon_quant` and `majiq_create_ini` fail closed on a contradiction. |
+| `featurecounts_strand` | `""` (auto) | Empty derives from `strandness` (`fr-firststrand` -> 2, `fr-secondstrand` -> 1, `fr-unstranded` -> 0). Explicit `0` (unstranded), `1` (forward), or `2` (reverse) overrides; anything else fails closed. |
+| `read_len` | `150` | Read length in **bp**; canonical base-10 integer >= 2 (leading zeros/invalid rejected). Must match your reads (fixtures are 75 bp: `--arg read_len=75`). Drives rMATS `--readLength`, MAJIQ `readlen`, and STAR `--sjdbOverhang read_len - 1`. |
+| `reads_dir` | `test/fixtures/raw` | Directory with `{sample}_1.fastq.gz` / `{sample}_2.fastq.gz`. |
+| `[[sample_groups]]` samples | `["sample_01", "sample_02"]` | Sample IDs; each needs both FASTQ mates under `reads_dir`. Edit in `main.oxoflow`. |
+| `star_index_dir`, `genome_fasta` | `test/fixtures/reference/STAR_index`, `.../genome.fa` | STAR index directory (auto-built from `genome_fasta` when absent) and its source FASTA. |
+| `ref`, `gff` | `test/fixtures/reference/genes.gtf`, `.../genes.gff3` | GTF (featureCounts, rMATS, SplAdder, SUPPA2 events) and GFF3 (MAJIQ) annotations. |
+| `salmon_index`, `transcripts_fasta` | `test/fixtures/reference/salmon_index`, `.../transcripts.fa` | Salmon transcript index (auto-built from the transcript FASTA). |
+| `suppa2_events`, `suppa2_events_prefix` | `test/fixtures/reference/events.ioe`, `.../events` | Concatenated SUPPA2 events file and the per-event prefix (`{prefix}_<TYPE>_strict.ioe` before concatenation). |
+| `majiq_license`, `run_majiq` | `test/fixtures/reference/majiq_license.lic`, `false` | MAJIQ academic license file and boolean gate; set `run_majiq = true` to run the five MAJIQ/Voila rules. |
+| `align_out_dir`, `aligned_dir` | `results/alignment`, `results/alignment/aligned` | Alignment output root and BAM/featureCounts directory. |
+| `as_out_dir` | `results/as_calling` | Alternative-splicing output root (outputs under `{as_out_dir}/{sample}/...`). |
+| fastp parameters | `fastp_min_length=36`, `fastp_qualified_quality_phred=20`, `fastp_unqualified_percent_limit=40`, `fastp_n_base_limit=5` | Minimum read length (bp), qualified quality (Phred), unqualified-base percentage limit (%), max N bases. |
+| STAR parameters | `star_out_filter_mismatch_nmax=15`, `star_limit_bam_sort_ram=0` | Max mismatches per read; BAM-sort RAM in bytes (`0` = auto from effective/declared memory, clamped to host). |
+| rMATS / MAJIQ / SUPPA2 / SplAdder | `rmats_cstat=0.0001`, `rmats_extra=""`, `majiq_genome="hg38"`, `majiq_minreads=10`, `suppa2_min_tpm=1`, `spladder_confidence=3`, `spladder_merge_strategy="single"`, `spladder_event_types="exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_exons"` | Caller thresholds/labels; `rmats_extra` is whitespace-split into argv tokens; SplAdder `--event-types` is comma-separated. |
+| compute | `star_align` / STAR index builder: 10 / 8 threads, 40G memory | Other rules: fastp 8, sort_bam 8, featurecounts 8, salmon 8, MAJIQ build/psi/Voila 8, SplAdder 8, rMATS 10; see Fidelity for details. |
+
+### Outputs
+
+Primary outputs (relative to the working directory by default):
 
 ```text
-{align_out_dir}/aligned/{sample}/{sample}_Aligned.sortedByCoord.out.bam(.bai)
-{align_out_dir}/aligned/{sample}/{sample}_featureCounts.txt
-{as_out_dir}/{sample}/rmats/       {as_out_dir}/{sample}/majiq/
-{as_out_dir}/{sample}/suppa2/      {as_out_dir}/{sample}/spladder/
+{align_out_dir}/aligned/{sample}/{sample}_Aligned.out.bam       STAR alignment (intermediate)
+{align_out_dir}/aligned/{sample}/{sample}_Aligned.sortedByCoord.out.bam(.bai)   sorted BAM + index
+{align_out_dir}/aligned/{sample}/{sample}_featureCounts.txt     gene-level read counts
+{align_out_dir}/logs/{fastp,star,samtools,featurecounts}/...    per-rule alignment logs
+{as_out_dir}/{sample}/rmats/       rMATS output directory: per-event-type *.MATS.*.txt tables (A3SS, A5SS, MXE, RI, SE) plus logs
+{as_out_dir}/{sample}/majiq/       MAJIQ/Voila outputs: {sample}_Aligned.sortedByCoord.out.majiq/.sj, splicegraph.sql,
+                                   {sample}.psi.tsv, {sample}.psi.voila, {sample}.voila.tsv, modulized/ (only when run_majiq=true)
+{as_out_dir}/{sample}/suppa2/{sample}_event.psi    SUPPA2 per-event PSI table
+{as_out_dir}/{sample}/spladder/    SplAdder output directory (splice-graph/counts and event calls from spladder build)
+{as_out_dir}/logs/...              per-rule AS-calling logs
+{as_out_dir}/work/...              per-caller intermediate working files (Salmon/RMATS/MAJIQ inputs)
 ```
+
+The headline per-sample calls are the rMATS `*.MATS.*.txt` tables (in
+`rmats/`), MAJIQ `{sample}.psi.tsv` / `{sample}.voila.tsv` (when enabled),
+SUPPA2 `{sample}_event.psi`, and the SplAdder output directory. The sorted BAM,
+`.bai` and `{sample}_featureCounts.txt` are the alignment-stage results; the
+unsorted `{sample}_Aligned.out.bam` is consumed by `sort_bam`.
+
+### Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| MAJIQ rules do not appear in the plan | `run_majiq` defaults to `false` (license gate). Set `run_majiq = true` and point `majiq_license` at a valid academic license file. |
+| rMATS/MAJIQ complain about read length or fixture run behaves unexpectedly | Set `read_len` to your real read length; for the 75 bp shipped fixture pass `--arg read_len=75` (or `$(cat test/fixtures/fixture.args)`). |
+| Strandness inconsistency error | `salmon_library_type` and `majiq_strandness` must match `strandness` (see the table). Update all three together. |
+| featureCounts counts look wrong for stranded data | The default auto-derives `-s` from `strandness` (2 for `fr-firststrand`, 1 for `fr-secondstrand`, 0 for unstranded). Override `featurecounts_strand` with an explicit `0`, `1` or `2` only when you know the library differs. |
+| STAR index auto-build fails or reference errors appear | Check `genome_fasta`/`ref` exist and `read_len` is a canonical integer >= 2. Builders validate `genomeParameters.txt` (`sjdbOverhang = read_len - 1`, scaled `genomeSAindexNbases`); check the rule error/log. `--skip-ref-build` only skips reference checks — do not use it when required indexes are missing. |
+| SplAdder/SUPPA2 reference build needs disk space | Auto-builders keep a sibling scratch copy and hold the old target until success, so budget roughly 2x the index/events size on that filesystem. |
+| Conda environment creation fails | `conda` or `mamba` is required to create the exact `envs/*.lock.yml` environments; check channel/network access or prebuild them. |
+| A caller fails with a tool error | Inspect `{align_out_dir}/logs/...` or `{as_out_dir}/logs/...`; rule shells fail closed on missing/empty outputs and clear stale rule-scoped outputs before each run. |
 
 ## Fidelity
 
@@ -133,7 +220,7 @@ Primary outputs:
 |---|---|---|---|
 | fastp_qc | `alignment::fastp_qc` | fastp 0.23.4 | identical command; input layout from `[[sample_groups]]` + `reads_dir` instead of samples.tsv |
 | star_align | `alignment::star_align` | STAR 2.7.7a | identical command; `params.prefix` inlined; declares `threads=10, memory=40G`; `--limitBAMsortRAM` differs — upstream hardcodes 39050942993 (~36 G), the port defaults `star_limit_bam_sort_ram = 0` → effective declared memory, clamped to the host (see Deviations) |
-| sort_bam | `alignment::sort_bam` | samtools 1.15.1 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer over-allocated the live box — see Deviations) |
+| sort_bam | `alignment::sort_bam` | samtools 1.15.1 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer could over-allocate memory — see Deviations) |
 | index_bam | `alignment::index_bam` | samtools 1.15.1 | identical command |
 | featurecounts | `alignment::featurecounts` | subread 2.0.1 | same command plus explicit `-s`; `featurecounts_strand` defaults to auto (derived from `strandness`: fr-firststrand→2, fr-secondstrand→1, fr-unstranded→0), explicit 0/1/2 overrides (see Deviations) |
 | salmon_quant | `as_calling::salmon_quant` | salmon 1.10.3 | identical command; `-l` from explicit `salmon_library_type` (upstream derives it from `strandness` in tcasia_config.py) |
@@ -218,7 +305,7 @@ Deviations from upstream defaults, all recorded here:
 - **samtools sort buffer cap and scratch**: `sort_bam` runs
   `samtools sort -@ {effective_threads} -m 512M -T <scratch>/sort` instead
   of upstream's plain `-@ 8` — sort's default 768 MB/thread buffer
-  over-allocated the live box (`couldn't allocate memory for bam_mem`), and
+  could over-allocate memory (`couldn't allocate memory for bam_mem`), and
   `-T` keeps temporary siblings out of shared cwd.
 - **featureCounts strandness is explicit and auto-derived by default**:
   upstream invokes featureCounts without `-s` (behaves unstranded), which
@@ -395,8 +482,9 @@ The suite has four layers, all offline:
 
 Not executed by CI/local tests: real conda environment creation, real tool
 invocations on data, and an `oxo-flow run` with real conda envs. The engine
-run test uses stubs with env blocks stripped; live verification of real tools
-remains the bench's job after merge.
+run test uses stubs with env blocks stripped; a full run with real conda
+environments and rMATS/MAJIQ/SUPPA2/SplAdder binaries is not exercised by CI
+and must be run on your own host and data.
 
 Known limitations: (a) line-oriented heredoc capture cannot represent paths
 containing embedded newlines; (b) reference index builds keep a sibling
