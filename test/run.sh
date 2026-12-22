@@ -142,6 +142,9 @@ if grep -q '{config\.' "$TMP/debug.txt"; then fail "unexpanded {config.*} in deb
 if grep -q '{source}' "$TMP/debug.txt"; then fail "unexpanded {source} in debug output"; fi
 if grep -q 'unresolved placeholder' "$TMP/debug.txt"; then fail "unresolved placeholder warning in debug output"; fi
 
+echo "==> documentation-claim guards (README/metadata vs workflow + engine dry-run probes)"
+python3 -B test/docs_claims_test.py
+
 echo "==> executed deterministic boundary tests (alignment rules)"
 python3 -B test/boundary_alignment.py
 
@@ -158,4 +161,4 @@ python3 -B test/engine_run_test.py
 echo "==> mutation / revert-sensitivity tests"
 python3 -B test/boundary_mutations.py
 
-echo "PASS (fixtures + static/env audits + validate/lint/dry-run/debug + engine-level run + boundary/knob/quoting/mutation tests)"
+echo "PASS (fixtures + static/env audits + validate/lint/dry-run/debug + docs claims + engine-level run + boundary/knob/quoting/mutation tests)"

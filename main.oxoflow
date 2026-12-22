@@ -53,7 +53,8 @@ aligned_dir = "results/alignment/aligned"          # upstream: 01 output_dir/ali
 # your own files/indexes: the [[references]] builders derive their
 # source/output/build paths from these keys, so do not edit them separately.
 # Pre-built indexes/events are reused when present; add --skip-ref-build to
-# skip reference checks entirely.
+# skip automatic reference/index building (assume pre-built; do not use it
+# when required indexes/events are missing).
 star_index_dir = "test/fixtures/reference/STAR_index"
 genome_fasta = "test/fixtures/reference/genome.fa"   # STAR genomeGenerate source
 ref = "test/fixtures/reference/genes.gtf"      # featureCounts / rMATS / SplAdder annotation (tiny synthetic; GRCh38 GTF for real runs)
@@ -121,12 +122,12 @@ spladder_event_types = "exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_e
 name = "star_index_dir"
 source = "{config.genome_fasta}"
 # Sentinel-file output: a half-built index directory must not satisfy
-# freshness (live: an interrupted genomeGenerate left STAR_index/
-# without genomeParameters.txt and the dir-exists check skipped the
-# rebuild, then STAR alignment died with exit 105). Build in a fresh
-# sibling scratch dir, then publish via a same-filesystem rename swap: the
-# old target (if any) is moved into scratch and restored if publishing the
-# new index fails (so a failed rebuild cannot destroy a working index).
+# freshness (an interrupted genomeGenerate can leave STAR_index/ without
+# genomeParameters.txt, so a directory-exists check would skip the rebuild
+# and alignment would then fail). Build in a fresh sibling scratch dir,
+# then publish via a same-filesystem rename swap: the old target (if any)
+# is moved into scratch and restored if publishing the new index fails (so
+# a failed rebuild cannot destroy a working index).
 output = "{config.star_index_dir}/genomeParameters.txt"
 build = """
 set -euo pipefail
@@ -261,8 +262,7 @@ source = "{config.ref}"
 output = "{config.suppa2_events}"
 # SUPPA writes ONE file per event type (events_SE_strict.ioe, ...),
 # not a combined events.ioe — and event types with zero events in
-# the input GTF are skipped entirely (live: the tiny fixture has no
-# SS/FL events and the hardcoded cat died). Concatenate whichever of
+# the input GTF are skipped entirely. Concatenate whichever of
 # the five types exist, keeping only the first file's header (SUPPA's
 # IoeReader skips line 1 and would otherwise parse embedded headers as
 # events, logging a skip error per header). Fail closed if none exist.

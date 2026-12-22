@@ -27,9 +27,11 @@ namespaced `alignment::*` / `as_calling::*`).
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow ≥ 0.14.0** (`{effective_threads}` / `{effective_memory_mb}`
-placeholders and `[references.environment]` are used by `main.oxoflow`).
-CI is pinned and validated on **v0.36.1**; release binary (recommended):
+Tested with **oxo-flow v0.36.1**, which is pinned (versioned asset + SHA-256)
+in CI and in the install command below. `{effective_threads}` /
+`{effective_memory_mb}` placeholders and `[references.environment]` require
+>= 0.14.0; older engines are not supported for the tested feature set.
+Release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -46,7 +48,21 @@ may lag behind releases; other platform binaries are on the releases page).
 
 ```bash
 git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
+cd oxo-flow-tcasia
 ```
+
+Run the commands from the repository root. Relative paths in the workflow
+(default reference paths under `test/fixtures/...`, `reads_dir`, and output
+directories under `results/...`) resolve against the workflow file's directory
+by default (`run` uses its execution working directory, which defaults to that
+directory), so running from the repository root resolves them as shown. To
+run from elsewhere, invoke the workflow by absolute path and pass absolute
+`reads_dir` / reference / output paths, or set `--workdir` to the intended base
+directory. `--workdir` (`-d`) sets the execution working directory and the
+base for resolving relative paths; it is not a checkpoint-selection flag. The
+default checkpoint lives at `<workdir>/.oxo-flow/checkpoint.json`; use
+`--checkpoint <PATH>` to point at a specific checkpoint file so variants
+resume independently.
 
 ### 3. Requirements
 
@@ -61,14 +77,17 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
   - SUPPA2 events file — `suppa2_events`; `suppa2_events_prefix` names the
     per-event files SUPPA2 generates before concatenation (`<prefix>_SE_strict.ioe`)
   - MAJIQ academic license file — `majiq_license` + `run_majiq = true`
-    (the MAJIQ chain is gated on the license flag; see Deviations)
+    (the MAJIQ chain is gated on `run_majiq`; the MAJIQ/Voila tools require
+    the academic license file; see Deviations)
 
   The shipped defaults point at the tiny synthetic fixture kit under
   `test/fixtures/reference/`. The `[[references]]` auto-build blocks derive
   their `source`/`output`/`build` paths from these config keys, so changing
   the keys is enough — do not edit `[[references]]` separately. Pre-built
   indexes/events are reused when present; pass `--skip-ref-build` to skip
-  reference checks entirely. The shipped fixture FASTQs are **75 bp** while
+  automatic reference/index building (assume pre-built; do not use it when
+  required indexes/events are missing). The shipped fixture FASTQs are
+  **75 bp** while
   `read_len` keeps the upstream default **150** for PE150 real data: run
   fixture tests with `--arg read_len=75` (also in `test/fixtures/fixture.args`).
   When the STAR index is auto-built, `--sjdbOverhang` is `read_len - 1`
@@ -79,9 +98,13 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
   canonical base-10 integer >= 2: leading zeros (`075`, `010`, `08`) and
   non-integer/negative values are rejected fail-closed, and the same
   validation runs in rMATS and MAJIQ consumers.
-- **Compute**: up to 10 threads per rule (STAR/rMATS); `star_align` and the
-  STAR index builder declare 40G memory (human STAR index/alignment scale),
-  other rules remain threads-only like upstream.
+- **Compute**: rule resources are declared in each rule's `[rules.resources]`
+  block and summarized in the configuration table below. The STAR rules
+  declare 40G memory (`star_align` 10 threads + 40G, STAR index builder
+  8 threads + 40G); other resource-bearing rules are threads-only; rules
+  without a `[rules.resources]` block (e.g. `select_suppa_fields`,
+  `format_suppa_fields`, `suppa_run`, `rmats_create_input`,
+  `majiq_create_ini`) use the engine defaults.
 - **Tools**: conda envs with locked versions (fastp 0.23.4, STAR 2.7.7a,
   samtools 1.13/1.15.1, subread 2.0.1, salmon 1.10.3, suppa 2.3, perl 5.32.1,
   rMATS 4.3.0, MAJIQ 2.5, SplAdder 3.1.1; conda-forge + bioconda) — the 8
@@ -98,34 +121,135 @@ git clone https://github.com/oxo-flow-community/oxo-flow-tcasia.git
 
 ## Usage
 
-```bash
-# 1. put paired reads at <reads_dir>/<sample>_1.fastq.gz / <sample>_2.fastq.gz
-#    and list samples in the [[sample_groups]] block of main.oxoflow
-#    (see test/fixtures/raw for the expected layout)
-# 2. edit the [config] reference and data paths in main.oxoflow
-#    (the [[references]] auto-build paths follow those config keys)
-# 3. preview the plan (shipped fixtures are 75 bp: add --arg read_len=75,
-#    or use the shipped flags with: $(cat test/fixtures/fixture.args))
-oxo-flow dry-run main.oxoflow
-# 4. run (conda envs are created on first use)
-oxo-flow run main.oxoflow -j 16
-```
-
-Fixture smoke test shipped with this repo (75 bp synthetic reads and
-`test/fixtures/reference/` kit):
+### Shipped fixture quickstart (75 bp synthetic reads)
 
 ```bash
+oxo-flow validate main.oxoflow
 oxo-flow dry-run main.oxoflow --arg read_len=75
+oxo-flow run main.oxoflow --arg read_len=75 -j 16
 ```
 
-Primary outputs:
+`test/fixtures/fixture.args` contains `--arg read_len=75` (the shipped FASTQs
+are 75 bp while `read_len` defaults to 150 for real PE150 data).
+
+### Running on your own data
+
+1. Put paired reads at `<reads_dir>/<sample>_1.fastq.gz` and
+   `<reads_dir>/<sample>_2.fastq.gz` for each sample.
+2. Edit `[[sample_groups]]` in `main.oxoflow` to list your sample IDs:
+
+   ```toml
+   [[sample_groups]]
+   name = "cohort"
+   samples = ["sample_01", "sample_02"]
+   ```
+
+3. Edit `[config]` reference and data paths (the `[[references]]` auto-build
+   blocks follow these keys — do not edit them separately): `reads_dir`,
+   `star_index_dir`, `genome_fasta`, `ref`, `gff`, `salmon_index`,
+   `transcripts_fasta`, `suppa2_events`, `suppa2_events_prefix`, `read_len`
+   (your read length, e.g. 150), and `strandness` (+ the derived
+   `salmon_library_type` / `majiq_strandness` keys if you change it). Set
+   `align_out_dir` and `aligned_dir` together — they are independent keys:
+   fastp clean/QC and alignment logs use `align_out_dir`, while
+   STAR/samtools/featureCounts outputs and all caller inputs use
+   `aligned_dir` (default `results/alignment/aligned`) — and set `as_out_dir`
+   if you do not want results under `results/`. For real data these should be
+   GRCh38 + GENCODE v34 (or your organism's matching reference); the shipped
+   defaults are the tiny synthetic fixture kit.
+4. Optional MAJIQ branch: obtain the MAJIQ academic license, set
+   `majiq_license`, and set `run_majiq = true`. It defaults to `false`, so a
+   fresh run uses rMATS, SUPPA2 and SplAdder without a license.
+5. Validate, preview and run (reference indexes/events are auto-built when
+   absent; scalar keys can also be overridden on the command line):
+
+   ```bash
+   oxo-flow validate main.oxoflow
+   oxo-flow dry-run main.oxoflow
+   oxo-flow run main.oxoflow -j 16
+   ```
+
+   For example, to pass all data, reference and output paths for a default
+   (MAJIQ-off) run as command-line overrides instead of editing `[config]`
+   (replace the reference paths with your own; command flags such as `-j`
+   must come before positional `KEY=VALUE` overrides):
+
+   ```bash
+   oxo-flow run main.oxoflow -j 16 \
+     reads_dir=/data/fastq read_len=150 \
+     star_index_dir=/data/ref/STAR_index genome_fasta=/data/ref/genome.fa \
+     ref=/data/ref/genes.gtf gff=/data/ref/genes.gff3 \
+     salmon_index=/data/ref/salmon_index transcripts_fasta=/data/ref/transcripts.fa \
+     suppa2_events=/data/ref/events.ioe suppa2_events_prefix=/data/ref/events \
+     align_out_dir=/data/results/alignment \
+     aligned_dir=/data/results/alignment/aligned \
+     as_out_dir=/data/results/as_calling
+   ```
+
+   Add `majiq_license=/path/to/majiq_license.lic run_majiq=true` for the
+   optional MAJIQ branch, and still edit `[[sample_groups]]` per step 2.
+
+### Configuration defaults and units
+
+| Key(s) | Default | Allowed values / effect |
+|---|---|---|
+| `strandness` | `fr-firststrand` | `fr-firststrand`, `fr-secondstrand`, `fr-unstranded`; library strandedness used by rMATS and to derive the other strand settings. |
+| `salmon_library_type`, `majiq_strandness` | `ISR`, `reverse` | Must match `strandness`: `fr-firststrand` -> `ISR` / `reverse`, `fr-secondstrand` -> `ISF` / `forward`, `fr-unstranded` -> `IU` / `none`. `salmon_quant` and `majiq_create_ini` fail closed on a contradiction. |
+| `featurecounts_strand` | `""` (auto) | Empty derives from `strandness` (`fr-firststrand` -> 2, `fr-secondstrand` -> 1, `fr-unstranded` -> 0). Explicit `0` (unstranded), `1` (forward), or `2` (reverse) overrides; anything else fails closed. |
+| `read_len` | `150` | Read length in **bp**; canonical base-10 integer >= 2 (leading zeros/invalid rejected). Must match your reads (fixtures are 75 bp: `--arg read_len=75`). Drives rMATS `--readLength`, MAJIQ `readlen`, and STAR `--sjdbOverhang read_len - 1`. |
+| `reads_dir` | `test/fixtures/raw` | Directory with `{sample}_1.fastq.gz` / `{sample}_2.fastq.gz`. |
+| `[[sample_groups]]` samples | `["sample_01", "sample_02"]` | Sample IDs; each needs both FASTQ mates under `reads_dir`. Edit in `main.oxoflow`. |
+| `star_index_dir`, `genome_fasta` | `test/fixtures/reference/STAR_index`, `.../genome.fa` | STAR index directory (auto-built from `genome_fasta` when absent) and its source FASTA. |
+| `ref`, `gff` | `test/fixtures/reference/genes.gtf`, `.../genes.gff3` | GTF (featureCounts, rMATS, SplAdder, SUPPA2 events) and GFF3 (MAJIQ) annotations. |
+| `salmon_index`, `transcripts_fasta` | `test/fixtures/reference/salmon_index`, `.../transcripts.fa` | Salmon transcript index (auto-built from the transcript FASTA). |
+| `suppa2_events`, `suppa2_events_prefix` | `test/fixtures/reference/events.ioe`, `.../events` | Concatenated SUPPA2 events file and the per-event prefix (`{prefix}_<TYPE>_strict.ioe` before concatenation). |
+| `majiq_license`, `run_majiq` | `test/fixtures/reference/majiq_license.lic`, `false` | MAJIQ academic license file and boolean gate; set `run_majiq = true` to run the five MAJIQ/Voila rules. |
+| `align_out_dir`, `aligned_dir` | `results/alignment`, `results/alignment/aligned` | Independent keys: fastp clean/QC and alignment logs use `align_out_dir`; STAR/samtools/featureCounts outputs and all caller inputs use `aligned_dir`. Set both when relocating alignment results. |
+| `as_out_dir` | `results/as_calling` | Alternative-splicing output root (outputs under `{as_out_dir}/{sample}/...`). |
+| fastp parameters | `fastp_min_length=36`, `fastp_qualified_quality_phred=20`, `fastp_unqualified_percent_limit=40`, `fastp_n_base_limit=5` | Minimum read length (bp), qualified quality (Phred), unqualified-base percentage limit (%), max N bases. |
+| STAR parameters | `star_out_filter_mismatch_nmax=15`, `star_limit_bam_sort_ram=0` | Max mismatches per read; BAM-sort RAM in bytes (`0` = auto from effective/declared memory, clamped to host). |
+| rMATS / MAJIQ / SUPPA2 / SplAdder | `rmats_cstat=0.0001`, `rmats_extra=""`, `majiq_genome="hg38"`, `majiq_minreads=10`, `suppa2_min_tpm=1`, `spladder_confidence=3`, `spladder_merge_strategy="single"`, `spladder_event_types="exon_skip,intron_retention,alt_3prime,alt_5prime,mutex_exons"` | Caller thresholds/labels; `rmats_extra` is whitespace-split into argv tokens; SplAdder `--event-types` is comma-separated. |
+| compute | `star_align`: 10 threads + 40G memory; `star_index_dir` builder: 8 threads + 40G memory; other resource-bearing rules are threads-only | `fastp_qc` 8, `sort_bam` 8, `index_bam` 2, `featurecounts` 8, `salmon_quant` 8, `rmats_run` 10, `majiq_build` 8, `majiq_psi` 8, `voila_modulize` 4, `voila_tsv` 4, `spladder_run` 8 threads; no `[rules.resources]` block (engine defaults): `select_suppa_fields`, `format_suppa_fields`, `suppa_run`, `rmats_create_input`, `majiq_create_ini`, `salmon_index` and `suppa2_events` builders. See Fidelity for details. |
+
+### Outputs
+
+Primary outputs (paths resolve against the workflow file's directory by
+default, or `--workdir` when set):
 
 ```text
-{align_out_dir}/aligned/{sample}/{sample}_Aligned.sortedByCoord.out.bam(.bai)
-{align_out_dir}/aligned/{sample}/{sample}_featureCounts.txt
-{as_out_dir}/{sample}/rmats/       {as_out_dir}/{sample}/majiq/
-{as_out_dir}/{sample}/suppa2/      {as_out_dir}/{sample}/spladder/
+{align_out_dir}/clean_fastq/{sample}_{1,2}.clean.fastq.gz    fastp cleaned reads
+{align_out_dir}/qc/{sample}_fastp.{html,json}                fastp QC reports
+{align_out_dir}/logs/{fastp,star,samtools,featurecounts}/... per-rule alignment logs
+{aligned_dir}/{sample}/{sample}_Aligned.out.bam              STAR alignment (intermediate)
+{aligned_dir}/{sample}/{sample}_Aligned.sortedByCoord.out.bam(.bai)   sorted BAM + index
+{aligned_dir}/{sample}/{sample}_featureCounts.txt            gene-level read counts
+{as_out_dir}/{sample}/rmats/       rMATS output directory: per-event-type *.MATS.*.txt tables (A3SS, A5SS, MXE, RI, SE) and rMATS intermediate files; per-rule logs are under {as_out_dir}/logs/rmats/{sample}.log (input list log: {sample}.input.log)
+{as_out_dir}/{sample}/majiq/       MAJIQ/Voila outputs: {sample}_Aligned.sortedByCoord.out.majiq/.sj, splicegraph.sql,
+                                   {sample}.psi.tsv, {sample}.psi.voila, {sample}.voila.tsv, modulized/ (only when run_majiq=true)
+{as_out_dir}/{sample}/suppa2/{sample}_event.psi    SUPPA2 per-event PSI table
+{as_out_dir}/{sample}/spladder/    SplAdder output directory (splice-graph/counts and event calls from spladder build)
+{as_out_dir}/logs/...              per-rule AS-calling logs
+{as_out_dir}/work/...              per-caller intermediate working files (Salmon/RMATS/MAJIQ inputs)
 ```
+
+The headline per-sample calls are the rMATS `*.MATS.*.txt` tables (in
+`rmats/`), MAJIQ `{sample}.psi.tsv` / `{sample}.voila.tsv` (when enabled),
+SUPPA2 `{sample}_event.psi`, and the SplAdder output directory. The sorted BAM,
+`.bai` and `{sample}_featureCounts.txt` are the alignment-stage results; the
+unsorted `{sample}_Aligned.out.bam` is consumed by `sort_bam`.
+
+### Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| MAJIQ rules do not appear in the plan | `run_majiq` defaults to `false` (the five MAJIQ/Voila rules are gated on it; the tools require an academic license file). Set `run_majiq = true` and point `majiq_license` at a valid academic license file. |
+| rMATS/MAJIQ complain about read length or fixture run behaves unexpectedly | Set `read_len` to your real read length; for the 75 bp shipped fixture pass `--arg read_len=75` (or `$(cat test/fixtures/fixture.args)`). |
+| Strandness inconsistency error | `salmon_library_type` and `majiq_strandness` must match `strandness` (see the table). Update all three together. |
+| featureCounts counts look wrong for stranded data | The default auto-derives `-s` from `strandness` (2 for `fr-firststrand`, 1 for `fr-secondstrand`, 0 for unstranded). Override `featurecounts_strand` with an explicit `0`, `1` or `2` only when you know the library differs. |
+| STAR index auto-build fails or reference errors appear | Check `genome_fasta`/`ref` exist and `read_len` is a canonical integer >= 2. Builders validate `genomeParameters.txt` (`sjdbOverhang = read_len - 1`, scaled `genomeSAindexNbases`); check the rule error/log. `--skip-ref-build` skips automatic reference/index building (assumes pre-built indexes/events) — do not use it when required indexes/events are missing. |
+| STAR/Salmon index build needs disk space | Only the STAR (`star_index_dir`) and Salmon (`salmon_index`) index auto-builders keep a sibling scratch copy and move the old target into scratch (restoring it on failure), so budget roughly 2x the index size on that filesystem. SplAdder has no auto-built reference (it reads `ref` at rule time); `suppa2_events` clears stale event files first and publishes the concatenated file without holding an old target. |
+| Conda environment creation fails | `conda` or `mamba` is required to create the exact `envs/*.lock.yml` environments; check channel/network access or prebuild them. |
+| A caller fails with a tool error | Inspect `{align_out_dir}/logs/...` or `{as_out_dir}/logs/...`; rule shells fail closed on missing/empty outputs and clear stale rule-scoped outputs before each run. |
 
 ## Fidelity
 
@@ -133,7 +257,7 @@ Primary outputs:
 |---|---|---|---|
 | fastp_qc | `alignment::fastp_qc` | fastp 0.23.4 | identical command; input layout from `[[sample_groups]]` + `reads_dir` instead of samples.tsv |
 | star_align | `alignment::star_align` | STAR 2.7.7a | identical command; `params.prefix` inlined; declares `threads=10, memory=40G`; `--limitBAMsortRAM` differs — upstream hardcodes 39050942993 (~36 G), the port defaults `star_limit_bam_sort_ram = 0` → effective declared memory, clamped to the host (see Deviations) |
-| sort_bam | `alignment::sort_bam` | samtools 1.15.1 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer over-allocated the live box — see Deviations) |
+| sort_bam | `alignment::sort_bam` | samtools 1.15.1 | same sort; `-@ {effective_threads}` + `-m 512M` cap added (upstream `-@ 8` with sort's default 768 MB/thread buffer could over-allocate memory — see Deviations) |
 | index_bam | `alignment::index_bam` | samtools 1.15.1 | identical command |
 | featurecounts | `alignment::featurecounts` | subread 2.0.1 | same command plus explicit `-s`; `featurecounts_strand` defaults to auto (derived from `strandness`: fr-firststrand→2, fr-secondstrand→1, fr-unstranded→0), explicit 0/1/2 overrides (see Deviations) |
 | salmon_quant | `as_calling::salmon_quant` | salmon 1.10.3 | identical command; `-l` from explicit `salmon_library_type` (upstream derives it from `strandness` in tcasia_config.py) |
@@ -176,8 +300,9 @@ Deviations from upstream defaults, all recorded here:
 - **STAR memory and index-parameter scaling**: upstream declares threads per
   tool and no memory; the port declares `memory = "40G"` on both
   `alignment::star_align` and the `star_index_dir` builder so a scheduler
-  reserves human STAR-index/alignment memory, while the remaining rules stay
-  threads-only like upstream. The auto-built STAR index now passes
+  reserves human STAR-index/alignment memory; other rules declare no memory
+  (thread resources are listed in the configuration table). The auto-built
+  STAR index now passes
   `--sjdbOverhang $((read_len - 1))` and computes
   `--genomeSAindexNbases` from the genome FASTA
   (`max(1, min(14, int(log2(length)/2 - 1)))`, so the 2500 bp fixture uses 4
@@ -199,14 +324,16 @@ Deviations from upstream defaults, all recorded here:
   starts with `set -euo pipefail`; rules clear rule-scoped stale outputs
   before running, isolate tool scratch under a per-rule `mktemp -d`
   (`${TMPDIR:-/tmp}`, `trap` cleanup), and fail closed on missing/empty
-  declared outputs. Reference builders build in fresh sibling scratch dirs,
-  validate their sentinel/output, then publish via a same-filesystem rename
-  swap (any old target is moved into scratch and restored if publishing the
-  new build fails; scratch removal on exit deletes the old copy). This is a
-  backup/restore swap, not an atomic cross-crash transaction. `rmats_extra`
-  is whitespace-split into argv tokens without shell evaluation. All this is
-  exercised by engine-level and executed boundary-stub tests with adversarial
-  paths and injected failures.
+  declared outputs. The STAR and Salmon index builders build in fresh sibling
+  scratch dirs, validate their sentinel, then publish via a same-filesystem
+  rename swap (any old index target is moved into scratch and restored if
+  publishing the new build fails; scratch removal on exit deletes the old copy);
+  this is a backup/restore swap, not an atomic cross-crash transaction.
+  `suppa2_events` clears stale event files first, regenerates them, and
+  concatenates in sibling scratch before moving the events file into place.
+  `rmats_extra` is whitespace-split into argv tokens without shell evaluation.
+  All this is exercised by engine-level and executed boundary-stub tests with
+  adversarial paths and injected failures.
 - **STAR BAM-sort RAM is sized from declared/effective memory by default**:
   upstream hardcodes `--limitBAMsortRAM 39050942993` (~36 GB) in `star_align`.
   The port declares `memory = "40G"` for `star_align`, adds the config key
@@ -218,7 +345,7 @@ Deviations from upstream defaults, all recorded here:
 - **samtools sort buffer cap and scratch**: `sort_bam` runs
   `samtools sort -@ {effective_threads} -m 512M -T <scratch>/sort` instead
   of upstream's plain `-@ 8` — sort's default 768 MB/thread buffer
-  over-allocated the live box (`couldn't allocate memory for bam_mem`), and
+  could over-allocate memory (`couldn't allocate memory for bam_mem`), and
   `-T` keeps temporary siblings out of shared cwd.
 - **featureCounts strandness is explicit and auto-derived by default**:
   upstream invokes featureCounts without `-s` (behaves unstranded), which
@@ -236,22 +363,24 @@ Deviations from upstream defaults, all recorded here:
   consumed by `test/run.sh`); set `read_len` to your actual read length for
   real data. rMATS (`--readLength`), MAJIQ (`readlen=`) and the auto-built
   STAR index (`--sjdbOverhang read_len - 1`) all use it.
-- **Reference builders follow config keys and publish via backup/restore
-  swap**: `[[references]]` `source`/`output`/`build` paths are templated
-  from `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
+- **Reference builders follow config keys; index builders publish via
+  backup/restore swap**: `[[references]]` `source`/`output`/`build` paths are
+  templated from `[config]` (`star_index_dir`, `genome_fasta`, `ref`, `gff`,
   `salmon_index`, `transcripts_fasta`, `suppa2_events`,
   `suppa2_events_prefix`), so pointing those keys at real data redirects the
   auto-builds too; the defaults stay the fixture kit. Each builder loads raw
   `{config.*}` paths through the quoted heredoc (not engine-quoted
-  `{source}`), builds in fresh sibling scratch, validates the sentinel or
-  event files, and publishes via `mv` from scratch; an existing target is
-  first moved into scratch and restored if the new move fails. The STAR
-  builder additionally validates `read_len` and checks that
-  `genomeParameters.txt` records the requested `sjdbOverhang` and
-  `genomeSAindexNbases` before publishing. Old target contents therefore
-  remain until the replacement is installed, but the swap is not an atomic
-  crash-proof transaction (`suppa2_events` clears stale event files and fails
-  closed if no `*_strict.ioe` files are produced).
+  `{source}`) and validates its outputs. The STAR and Salmon index builders
+  build in fresh sibling scratch, validate the sentinel, and publish via `mv`
+  from scratch; an existing index target is first moved into scratch and
+  restored if the new move fails, so old index contents remain until the
+  replacement is installed, but this swap is not an atomic crash-proof
+  transaction. The STAR builder additionally validates `read_len` and checks
+  that `genomeParameters.txt` records the requested `sjdbOverhang` and
+  `genomeSAindexNbases` before publishing. `suppa2_events` clears stale event
+  files and the old `events.ioe` first (`rm -f`), regenerates the per-event
+  files, concatenates them in sibling scratch, and moves the concatenated
+  file into place, failing closed if no `*_strict.ioe` files are produced.
 - **Full exact runtime environment closures with commit-pinned git sources**:
   the 8 runtime specifications are `envs/*.lock.yml`; each pins the complete
   conda closure as exact `channel::name=version=build` entries
@@ -329,13 +458,22 @@ Attribution in `NOTICE.md`.
 bash test/run.sh   # offline acceptance suite, exits 0 (set OXO=/path/to/oxo-flow if not on PATH)
 ```
 
+CI pins and verifies the v0.36.1 release asset + SHA-256; `test/run.sh` itself
+defaults `OXO=oxo-flow` and does not enforce an engine version.
+
 The suite has four layers, all offline:
 
 - **Static / config**: fixture FASTQ-length and sample-group guards; `validate`,
   `lint`, `dry-run` (default, fixture override, gated MAJIQ, explicit
   `featurecounts_strand` override), and default `debug` placeholder checks
   (v0.36.1 `debug` takes no `--arg`; config variants are rendered in temp
-  copies by the Python tests). `test/static_audit.py` checks strict mode,
+  copies by the Python tests). `test/docs_claims_test.py` ties README/metadata
+  claims to workflow declarations and executed `dry-run`/`run --locked`
+  probes: rule-resource table vs source, own-data command flag ordering and
+  reference/output overrides, independent `align_out_dir`/`aligned_dir`
+  behavior, `--workdir`/`--checkpoint` path resolution, `--skip-ref-build`
+  semantics, rMATS log location, and metadata gate/version wording.
+  `test/static_audit.py` checks strict mode,
   quoted-heredoc interpolation (and rejects engine-quoted `{source}` inside a
   quoted heredoc), rule stale clearing, `rm -rf` safety, comment-stripped
   config-knob wiring, container directives, STAR resource contract
@@ -395,14 +533,15 @@ The suite has four layers, all offline:
 
 Not executed by CI/local tests: real conda environment creation, real tool
 invocations on data, and an `oxo-flow run` with real conda envs. The engine
-run test uses stubs with env blocks stripped; live verification of real tools
-remains the bench's job after merge.
+run test uses stubs with env blocks stripped; a full run with real conda
+environments and rMATS/MAJIQ/SUPPA2/SplAdder binaries is not exercised by CI
+and must be run on your own host and data.
 
 Known limitations: (a) line-oriented heredoc capture cannot represent paths
-containing embedded newlines; (b) reference index builds keep a sibling
-scratch copy while building and hold the old target in scratch until success,
-so they need roughly 2x temporary space on that filesystem; (c) the
-backup/rename swap is not atomic across a process crash; (d) lint reports 0
+containing embedded newlines; (b) the STAR/Salmon index builders keep a
+sibling scratch copy while building and hold the old index target in scratch
+until success, so they need roughly 2x temporary space on that filesystem;
+(c) the backup/rename swap is not atomic across a process crash; (d) lint reports 0
 errors and 18 warnings: 1 W005 (`as_calling::rmats_run` >8 threads, no
 memory declaration — upstream declares no rMATS memory) and 17 W023
 shell-idiom warnings from `dirname`/`mktemp`/`find` command substitution and
