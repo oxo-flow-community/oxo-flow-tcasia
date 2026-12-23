@@ -151,9 +151,15 @@ are 75 bp while `read_len` defaults to 150 for real PE150 data).
    (your read length, e.g. 150), and `strandness` (+ the derived
    `salmon_library_type` / `majiq_strandness` keys if you change it). Set
    `align_out_dir` and `aligned_dir` together — they are independent keys:
-   fastp clean/QC and alignment logs use `align_out_dir`, while
-   STAR/samtools/featureCounts outputs and all caller inputs use
-   `aligned_dir` (default `results/alignment/aligned`) — and set `as_out_dir`
+   fastp clean/QC and alignment logs use `align_out_dir`; STAR/samtools/
+   featureCounts outputs land in `aligned_dir` (default
+   `results/alignment/aligned`), and the BAM-consuming rules read that
+   directory (`sort_bam` / `index_bam` / `featurecounts`, plus the BAM
+   inputs of rMATS / MAJIQ / SplAdder). Not every caller input comes from
+   `aligned_dir`: `salmon_quant` re-reads the raw FASTQs from `reads_dir`,
+   `rmats_run` consumes `{as_out_dir}/work/rmats/{sample}.txt` (built from
+   the aligned BAMs), and the callers also read the `ref` / `gff`
+   annotations. Set `as_out_dir`
    if you do not want results under `results/`. For real data these should be
    GRCh38 + GENCODE v34 (or your organism's matching reference); the shipped
    defaults are the tiny synthetic fixture kit.
@@ -204,7 +210,7 @@ are 75 bp while `read_len` defaults to 150 for real PE150 data).
 | `salmon_index`, `transcripts_fasta` | `test/fixtures/reference/salmon_index`, `.../transcripts.fa` | Salmon transcript index (auto-built from the transcript FASTA). |
 | `suppa2_events`, `suppa2_events_prefix` | `test/fixtures/reference/events.ioe`, `.../events` | Concatenated SUPPA2 events file and the per-event prefix (`{prefix}_<TYPE>_strict.ioe` before concatenation). |
 | `majiq_license`, `run_majiq` | `test/fixtures/reference/majiq_license.lic`, `false` | MAJIQ academic license file and boolean gate; set `run_majiq = true` to run the five MAJIQ/Voila rules. |
-| `align_out_dir`, `aligned_dir` | `results/alignment`, `results/alignment/aligned` | Independent keys: fastp clean/QC and alignment logs use `align_out_dir`; STAR/samtools/featureCounts outputs and all caller inputs use `aligned_dir`. Set both when relocating alignment results. |
+| `align_out_dir`, `aligned_dir` | `results/alignment`, `results/alignment/aligned` | Independent keys: fastp clean/QC and alignment logs use `align_out_dir`; STAR/samtools/featureCounts outputs land in `aligned_dir`, consumed there by `sort_bam` / `index_bam` / `featurecounts` and the BAM inputs of rMATS / MAJIQ / SplAdder. Caller inputs without a BAM read elsewhere: `salmon_quant` re-reads raw FASTQs from `reads_dir`, `rmats_run` reads `{as_out_dir}/work/rmats/{sample}.txt` (built from the aligned BAMs), and callers also read `ref` / `gff`. Set both when relocating alignment results. |
 | `as_out_dir` | `results/as_calling` | Alternative-splicing output root (outputs under `{as_out_dir}/{sample}/...`). |
 | fastp parameters | `fastp_min_length=36`, `fastp_qualified_quality_phred=20`, `fastp_unqualified_percent_limit=40`, `fastp_n_base_limit=5` | Minimum read length (bp), qualified quality (Phred), unqualified-base percentage limit (%), max N bases. |
 | STAR parameters | `star_out_filter_mismatch_nmax=15`, `star_limit_bam_sort_ram=0` | Max mismatches per read; BAM-sort RAM in bytes (`0` = auto from effective/declared memory, clamped to host). |
@@ -471,7 +477,10 @@ The suite has four layers, all offline:
   claims to workflow declarations and executed `dry-run`/`run --locked`
   probes: rule-resource table vs source, own-data command flag ordering and
   reference/output overrides, independent `align_out_dir`/`aligned_dir`
-  behavior, `--workdir`/`--checkpoint` path resolution, `--skip-ref-build`
+  behavior, `--workdir`/`--checkpoint` path resolution (the test executes
+  `-d`/default-checkpoint probes plus an executed `run --checkpoint <PATH>`
+  write probe on a minimal temp workflow; `--checkpoint` file selection is
+  asserted on the written file, not only help wording), `--skip-ref-build`
   semantics, rMATS log location, and metadata gate/version wording.
   `test/static_audit.py` checks strict mode,
   quoted-heredoc interpolation (and rejects engine-quoted `{source}` inside a

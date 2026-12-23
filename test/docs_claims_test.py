@@ -5,7 +5,8 @@ Static checks tie the user-facing docs to the workflow declarations (rule
 resources, config keys, log paths, gating) instead of grepping for words.
 Executed oxo-flow dry-run/locked-run probes then verify the documented
 own-data command, the align_out_dir/aligned_dir companion keys, --workdir
-path-resolution semantics and --skip-ref-build behavior on the pinned engine.
+path-resolution semantics (with an executed run --checkpoint write probe) and
+--skip-ref-build behavior on the pinned engine.
 """
 import json
 import os
@@ -260,6 +261,38 @@ def test_workdir_semantics():
         dry_help = run_oxo(["dry-run", "--help"], root, td).stdout
         check("default: the workflow file's directory" in dry_help,
               "engine dry-run help no longer matches documented default path resolution")
+
+        # Executed `run --checkpoint <PATH>` probe on a minimal temp workflow:
+        # README claims --checkpoint selects a specific checkpoint file; prove
+        # it by writing the checkpoint at that path (absolute and relative)
+        # instead of only matching `run --help` wording.
+        tiny = Path(td) / "tiny-probe"
+        tiny.mkdir()
+        (tiny / "tiny.oxoflow").write_text(
+            '[workflow]\n'
+            'name = "probe"\n'
+            'version = "0.1.0"\n'
+            'description = "Minimal one-rule workflow for engine flag probes."\n'
+            '\n'
+            '[[rules]]\n'
+            'name = "touch_marker"\n'
+            'output = ["marker.txt"]\n'
+            'shell = "mkdir -p \\"$(dirname {output[0]})\\" && printf probe-ok > {output[0]}"\n')
+        ck_abs = Path(td) / "ckpt-selected" / "probe-checkpoint.json"
+        ck_abs.parent.mkdir()
+        p_abs = run_oxo(["run", "tiny.oxoflow", "--checkpoint", str(ck_abs)], tiny, td)
+        check(p_abs.returncode == 0, f"run --checkpoint <abs> failed:\n{p_abs.stdout[-2000:]}")
+        check((tiny / "marker.txt").is_file(),
+              "run --checkpoint probe workflow did not execute its rule")
+        check(ck_abs.is_file(),
+              "--checkpoint <PATH> did not write the checkpoint file at the selected path")
+        check(not (tiny / ".oxo-flow/checkpoint.json").exists(),
+              "run with --checkpoint still created the default checkpoint file")
+        p_rel = run_oxo(["run", "tiny.oxoflow", "--checkpoint", "nested/probe-ck.json"],
+                        tiny, td)
+        check(p_rel.returncode == 0, f"run --checkpoint <rel> failed:\n{p_rel.stdout[-2000:]}")
+        check((tiny / "nested/probe-ck.json").is_file(),
+              "relative --checkpoint did not resolve against the workflow file's directory")
     print("  ok -d/--workdir and --checkpoint semantics match README + engine probes")
 
 
@@ -315,6 +348,12 @@ def test_skip_ref_build_and_docs_metadata():
     # metadata.json wording and MAJIQ gate match the workflow.
     meta = json.loads(METADATA_PATH.read_text())
     desc = meta.get("description", "")
+    check(meta.get("origin") == "port", "metadata origin must be port")
+    # Ports declare the UPSTREAM engine (workflow-repo spec: nextflow |
+    # snakemake); the port runtime engine belongs in installation.engine.
+    check(meta.get("engine") == "snakemake",
+          "port metadata engine must be the upstream engine (snakemake, "
+          f"got {meta.get('engine')!r}); oxo-flow belongs in installation.engine only")
     check("gated on run_majiq" in desc,
           "metadata description must say the MAJIQ branch is gated on run_majiq")
     check("gated on run_majiq and an academic license file" not in desc,

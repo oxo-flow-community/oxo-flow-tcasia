@@ -3,7 +3,7 @@
   "title": "Paired-end RNA-seq alignment and four-caller alternative-splicing analysis",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "OncoHarmony-Network/TCASIA_pipeline",
     "url": "https://github.com/OncoHarmony-Network/TCASIA_pipeline",
